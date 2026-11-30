@@ -19,19 +19,24 @@ FAILURES = ("vllm:mooncake_num_failed_transfers_total", "vllm:mooncake_num_faile
 METRIC_SAMPLE = re.compile(r"^([\w:]+)(?:\{.*\})?\s+(\S+)(?:\s+\d+)?$")
 
 
-def metrics_values(text):
+def metrics_values(text, names=(BYTES, TRANSFERS, *FAILURES)):
     totals = {}
     for line in text.splitlines():
         match = METRIC_SAMPLE.fullmatch(line)
-        if match and match[1] in (BYTES, TRANSFERS, *FAILURES):
+        if match and match[1] in names:
             try:
                 value = Decimal(match[2])
             except InvalidOperation as exc:
-                raise ValueError(f"invalid Mooncake counter {match[1]}") from exc
+                raise ValueError(f"invalid counter {match[1]}") from exc
             if not value.is_finite() or value < 0 or value != value.to_integral_value():
-                raise ValueError(f"invalid Mooncake counter {match[1]}")
+                raise ValueError(f"invalid counter {match[1]}")
             totals[match[1]] = totals.get(match[1], 0) + int(value)
     return totals
+
+
+def read_metrics(url, timeout, names=(BYTES, TRANSFERS, *FAILURES)):
+    with urlopen(f"{url.rstrip('/')}/metrics", timeout=timeout) as response:
+        return metrics_values(response.read().decode("utf-8"), names)
 
 
 def transfer_delta(before, after):
@@ -47,8 +52,7 @@ def transfer_delta(before, after):
 def fetch_metrics(prefill_url, decode_url, timeout):
     totals = {}
     for url in (prefill_url, decode_url):
-        with urlopen(f"{url.rstrip('/')}/metrics", timeout=timeout) as response:
-            samples = metrics_values(response.read().decode("utf-8"))
+        samples = read_metrics(url, timeout)
         for metric, value in samples.items():
             totals[metric] = totals.get(metric, 0) + value
     return totals
@@ -70,10 +74,10 @@ def completion(proxy_url, model, tokens, timeout):
     return {"prompt_tokens": len(tokens), "output_tokens": output}
 
 
-def prefix_hashes(tokens, block_tokens):
+def prefix_hashes(tokens, block_tokens, *, release="0.34.0"):
     try:
-        if version("vllm").split("+", 1)[0] != "0.34.0":
-            raise RuntimeError("the smoke expects vLLM v0.34.0")
+        if version("vllm").split("+", 1)[0] != release:
+            raise RuntimeError(f"the probe expects vLLM v{release}")
         from vllm.utils.hashing import sha256 as vllm_sha256
         from vllm.v1.core.kv_cache_utils import hash_block_tokens, init_none_hash
     except (ImportError, PackageNotFoundError) as exc:

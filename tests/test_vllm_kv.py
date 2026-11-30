@@ -121,7 +121,7 @@ class MooncakeEvidenceTests(unittest.TestCase):
         self.assertEqual((diff[BYTES], diff[TRANSFERS], diff[FAILURES[0]]), (2048, 1, 0))
         with self.assertRaisesRegex(ValueError, "reset"):
             transfer_delta(after, before)
-        with self.assertRaisesRegex(ValueError, "invalid Mooncake counter"):
+        with self.assertRaisesRegex(ValueError, "invalid counter"):
             metrics_values(f"{BYTES} NaN\n")
 
     def test_smoke_dispatches_after_observing_the_live_feed(self):

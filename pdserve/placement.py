@@ -175,7 +175,10 @@ class PlacementRouter:
             self._workers[worker_id] = update
             return "applied" if update.inventory is not None else "needs_snapshot"
 
-    def route(self, record):
+    def route(self, record, *, policy=None):
+        policy = self._policy if policy is None else policy
+        if policy not in PLACEMENT_POLICIES:
+            raise ValueError(f"invalid placement policy {policy!r}")
         validate_shape(record, ROUTE_FIELDS)
         if record.get("type", "route") != "route":
             raise ValueError("request type must be route")
@@ -188,7 +191,7 @@ class PlacementRouter:
         prompt = record["prompt_tokens"]
         if len(prefix) * size > prompt:
             raise ValueError("prefix contains more full blocks than prompt_tokens allows")
-        if self._policy == "load-only":
+        if policy == "load-only":
             prefix = []
 
         candidates = []
@@ -209,7 +212,7 @@ class PlacementRouter:
                     candidates.append({"worker_id": worker_id, "epoch": worker.epoch, "seq": worker.sequence,
                                        **inventory.estimate(prefix, prompt)})
         candidates.sort(key=lambda result: (result["predicted_us"], result["worker_id"]))
-        return {"schema_version": 1, "request_id": request_id, "policy": self._policy,
+        return {"schema_version": 1, "request_id": request_id, "policy": policy,
                 "worker_id": candidates[0]["worker_id"] if candidates else None,
                 "candidates": candidates, "excluded": excluded}
 
