@@ -7,13 +7,14 @@ import sys
 
 from .experiment import write_experiment
 from .model import ROUTERS, load_cluster, load_workload
+from .placement import PLACEMENT_POLICIES, replay_placement
 from .simulator import replay, summarize
 from .vllm import timed_trace
 
 
 def simulate(argv):
-    parser = argparse.ArgumentParser(description=__doc__, epilog="Use 'experiment' to compare runs, or "
-                                     "'vllm-export' to prepare an upstream load test.")
+    parser = argparse.ArgumentParser(description=__doc__, epilog="Use 'experiment' to compare runs, "
+                                     "'vllm-export' to prepare a load test, or 'route' to replay worker updates.")
     parser.add_argument("cluster", type=Path, help="cluster parameters as JSON")
     parser.add_argument("workload", type=Path, help="request arrivals and token counts as JSONL")
     parser.add_argument("--router", choices=ROUTERS, default="cache-aware")
@@ -64,12 +65,35 @@ def vllm_export(argv):
     return 0
 
 
+def route(argv):
+    parser = argparse.ArgumentParser(prog="python -m pdserve route",
+                                     description="Replay KV inventories, worker updates and prefill decisions.")
+    parser.add_argument("events", type=Path)
+    parser.add_argument("--output", type=Path, required=True, help="new JSONL decision file")
+    parser.add_argument("--max-load-age-us", type=int, default=1_000_000)
+    parser.add_argument("--policy", choices=PLACEMENT_POLICIES, default="kv-aware")
+    args = parser.parse_args(argv)
+    try:
+        decisions = replay_placement(args.events.read_text(encoding="utf-8-sig"), args.events,
+                                     args.max_load_age_us, args.policy)
+        with args.output.open("x", encoding="utf-8", newline="\n") as output:
+            for decision in decisions:
+                output.write(json.dumps(decision) + "\n")
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    placed = sum(decision["worker_id"] is not None for decision in decisions)
+    print(f"{args.output} ({placed}/{len(decisions)} requests placed)")
+    return 0
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] == "experiment":
         return experiment(argv[1:])
     if argv and argv[0] == "vllm-export":
         return vllm_export(argv[1:])
+    if argv and argv[0] == "route":
+        return route(argv[1:])
     return simulate(argv)
 
 

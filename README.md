@@ -13,6 +13,14 @@ The first experiment replays two routers. The second compares synthetic fixtures
 
 For a live benchmark, export the workload to vLLM `timed_trace` format, run upstream `vllm bench serve` on each deployment, then compare their detailed results through the same experiment command. Supply PD events to analyze internal stage delays. See [Live benchmarking and trace contracts](docs/benchmarking.md).
 
+## Replay worker placement
+
+```sh
+python -m pdserve route examples/placement-events.jsonl --output placement.decisions.jsonl
+```
+
+The placement router ranks workers by queued work, reusable prefix blocks and the cost of host or remote reads. Replay the bundled worker updates to see how a busy queue, an event gap and a fresh snapshot change eligibility and placement. The [placement guide](docs/placement.md) documents the decision format and how its design relates to Dynamo, LMCache and Mooncake.
+
 ## Inspect a routing change
 
 | Router | GPU hits | Host hits | p95 prefill queue | p95 decode queue | p95 TTFT |
