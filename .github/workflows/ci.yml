@@ -1,0 +1,38 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.12']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - run: python -m pip install '.[serve]' build
+      - run: python -m unittest discover -s tests -v
+      - run: bash -n scripts/mooncake_smoke.sh scripts/gateway_smoke.sh
+      - run: python -m build
+      - run: pdserve serve --config examples/gateway.json --check
+        env:
+          PDSERVE_API_KEY: ci-client
+          PDSERVE_ADMIN_KEY: ci-admin
+      - run: python -m pdserve experiment examples/routing-experiment.json --out-dir /tmp/pdserve-ci-routing
+      - run: python -m pdserve experiment examples/interop/experiment.json --out-dir /tmp/pdserve-ci-interop
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: docker build -t pdserve:test .
+      - run: >-
+          docker run --rm -v "$PWD/examples/gateway.json:/etc/pdserve/gateway.json:ro"
+          -e PDSERVE_API_KEY=ci-client -e PDSERVE_ADMIN_KEY=ci-admin
+          pdserve:test --config /etc/pdserve/gateway.json --check
