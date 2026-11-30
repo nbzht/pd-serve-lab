@@ -2,6 +2,8 @@
 
 This is a functional check of the long-running gateway and its Mooncake handoff. The client connected to one gateway URL. No upstream proxy was used in the request path.
 
+The final run used source commit [`f64e514`](https://github.com/nbzht/pd-serve-lab/commit/f64e514cbcb71b7c619f166bcffe897075804729). The evidence records SHA-256 hashes for the gateway, routing, event bridge and launch scripts; each hash was checked against that commit's Git blob. All 46 CPU tests passed on Windows and again inside the Linux vLLM image before the GPU check. The installed wheel entry point and both reference experiments also passed locally.
+
 ## Runtime
 
 | Item | Value |
@@ -12,12 +14,15 @@ This is a functional check of the long-running gateway and its Mooncake handoff.
 | Image | `vllm/vllm-openai:v0.27.1-cu129-ubuntu2404` |
 | Image digest | `sha256:0e1ee52750c67718a596ba63176034aa18b439c4a69896ac5a0a8393919aa4df` |
 | Mooncake | 0.3.14, CUDA 12 build, TCP |
+| NVIDIA driver | 580.178.04 |
 | Model | Local two-layer random Llama fixture, vocabulary 256, hidden size 128 |
 | Execution | Eager, 16-token blocks, SHA-256 cache hashes, fixed hash seed 0 |
 | Memory setting | `gpu_memory_utilization=0.12` per worker |
 | Gateway admission | Four concurrent requests |
 
 The image's CUDA 13 Mooncake package was overridden with the CUDA 12 build in the test environment. Match the installed connector binary to the actual CUDA runtime. The model had been created by `scripts/mooncake_fixture.py`.
+
+Gateway dependency versions are recorded in the JSON evidence. The standalone Dockerfile is a separate delivery artifact: its build on this host was blocked while resolving `python:3.12-slim`, because the image service returned HTML instead of image metadata. That standalone image is not covered by the successful vLLM-container run.
 
 ## Observations
 

@@ -2,11 +2,33 @@
   "schema_version": 1,
   "source": "pdserve-gateway-mooncake",
   "topology": "2P1D",
+  "source_sha256": {
+    "pdserve/__main__.py": "75ed07a0cd4fadb7d5f7c576df4554ac028017944887fb77bb709eaa78815943",
+    "pdserve/gateway/__init__.py": "4eafff072ba35b44ac35201160f287ef3a28043848bcb02f4abfb6d76f6c487e",
+    "pdserve/gateway/app.py": "0ce45dcaed5a3c312b7137f2e825cf3376be2313205ac33ca90a4351631d294c",
+    "pdserve/gateway/backend.py": "2f6493c1fa2376505fedadb8cb32a4f4a655c16a44cee8c80e86135fc5f95b8b",
+    "pdserve/gateway/config.py": "2eda0e379afaed6d671f0172234328709f94609d733958d53abd9610b2d4e816",
+    "pdserve/gateway/pool.py": "72b242ac603e1b0fa2116eaae31658b1de5b5b057f7c9e61d04e7923a089c1e3",
+    "pdserve/gateway_probe.py": "d9ab24eda23df168b1448ca8ee09fd448afcfb54b7c05d1eefbf078f024b1deb",
+    "pdserve/placement.py": "90a903aed2b6b034a81ecb22e3f140f2bd466f51d91757f02261fbe3b231cb97",
+    "pdserve/vllm_kv.py": "c55192f09a51e3f40f9d799b303885cd72b290b5331e47b39b8a4164ec3cf02a",
+    "scripts/gateway_smoke.sh": "c06f90c3dbbd26cfc264a49549f5e3660609f880c006ba2ebbea5f8682ab642d",
+    "scripts/mooncake_smoke.sh": "ca99d145bf65dd5118789e3a77e54c5f122089424b3c78d33b1ef18aa8817ddc"
+  },
   "vllm_version": "0.27.1+cu129",
   "mooncake_version": "0.3.14",
+  "gateway_dependencies": {
+    "fastapi": "0.136.3",
+    "httpx": "0.28.1",
+    "uvicorn": "0.52.1",
+    "pydantic": "2.13.4",
+    "prometheus-client": "0.24.1",
+    "pyzmq": "27.1.0",
+    "msgspec": "0.21.1"
+  },
   "selected_prefill": "p1",
   "selected_decode": "d0",
-  "request_id": "4bfb96f72f30410aa02d9d2f88093da1",
+  "request_id": "ddf1851aec774a5886c4e83113417287",
   "native_hash_match": true,
   "routing_counter_delta": {
     "p0": {
@@ -83,5 +105,6 @@
     "decode": {
       "vllm:external_prefix_cache_hits_total": 441
     }
-  }
+  },
+  "source_commit": "f64e514cbcb71b7c619f166bcffe897075804729"
 }
