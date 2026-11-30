@@ -21,6 +21,8 @@ python -m pdserve route examples/placement-events.jsonl --output placement.decis
 
 The placement router ranks workers by queued work, reusable prefix blocks and the cost of host or remote reads. Replay the bundled worker updates to see how a busy queue, an event gap and a fresh snapshot change eligibility and placement. The [placement guide](docs/placement.md) documents the decision format and how its design relates to Dynamo, LMCache and Mooncake.
 
+Use the [Mooncake 1P1D guide](docs/mooncake-1p1d.md) to start two vLLM workers, feed the prefiller's live KV replay events into the router, and check the upstream proxy and connector transfer counters.
+
 ## Inspect a routing change
 
 | Router | GPU hits | Host hits | p95 prefill queue | p95 decode queue | p95 TTFT |
