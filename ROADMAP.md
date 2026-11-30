@@ -8,28 +8,28 @@ Build a deployable control plane for disaggregated LLM serving. It accepts reque
 | --- | --- |
 | PD Serve Lab | HTTP entry point, worker health and admission, prefill/decode placement, KV inventory, transfer scheduling, request lifecycle, and decision traces. |
 | vLLM | Model execution, tokenization and cache events. The adapter scopes KV keys to model and tokenizer revisions, block geometry, and cache isolation scope. |
-| Mooncake | The first KV handoff backend. Reuse the upstream proxy during gateway development and the connector for data movement. |
+| Mooncake | The first KV handoff backend. Follow the upstream handoff protocol and reuse the connector for data movement. |
 | LMCache | The first candidate for host KV offload. Qualify the exact worker and connector configuration for restore before using its cache availability in routing. |
 
 [vLLM Mooncake connector](https://docs.vllm.ai/en/v0.34.0/features/mooncake_connector_usage/) · [Dynamo KV-aware routing](https://docs.nvidia.com/dynamo/v1.7.0/kubernetes/kv-aware-routing/using-the-dynamo-frontend) · [LMCache architecture](https://docs.lmcache.ai/developer_guide/architecture.html) · [Mooncake architecture](https://github.com/kvcache-ai/Mooncake/blob/main/docs/source/design/architecture.md)
 
 ## Starting point
 
-The repository already includes a placement engine, deterministic replay, vLLM benchmark ingestion, and a [recorded 2P1D run](docs/results/mooncake-2p1d-a100.md). That run used a serial probe to choose between two fixed proxies. The next code deliverable is a long-running gateway that serves client requests through the same placement engine.
+The repository includes an independent [serving gateway](docs/gateway.md), a placement engine, deterministic replay, vLLM benchmark ingestion, and a [recorded gateway 2P1D run](docs/results/gateway-2p1d-a100.md). The gateway directly coordinates P/D handoff and has bounded admission, failure cleanup, drain/resume and live KV affinity. It is an alpha service with a qualified functional profile, not a production-qualified serving platform.
 
 ## 1. Serving gateway
 
-Ship `python -m pdserve serve --config CONFIG` with a static worker pool for one model and a Linux 2P1D deployment. Implement `/v1/completions` for text, token IDs and streaming, with bounded request duration and ingress queue size. Derive routing blocks through the backend's tokenizer and hash contract. Carry a single request ID through gateway logs and the backend adapter. Return HTTP 429 at the gateway's admission limit and HTTP 503 when the worker pool cannot serve the request.
+**Implemented.** `python -m pdserve serve --config CONFIG` serves a static worker pool for one model. `/v1/completions` supports text, token IDs and streaming, with bounded request duration and fail-fast admission. Routing blocks use the backend tokenizer and a verified hash contract. One request ID connects gateway logs and the backend adapter. HTTP 429 reports capacity limits and HTTP 503 reports an unavailable pool.
 
-Reuse `PlacementRouter` and the existing vLLM KV feed. Initially dispatch through one upstream proxy per prefiller with a fixed shared decoder. Refresh worker health and queue observations independently of KV replay. Reserve the estimated in-flight work when accepting a route and release it on completion, cancellation or a failed dispatch. Expose `/readyz` and publish worker load and rejection counters through `/metrics`.
+The gateway reuses `PlacementRouter` and the existing vLLM KV feed, dispatches directly to selected workers, refreshes health and load, and reserves estimated work before dispatch. Reservations are released on completion, cancellation or failure. `/readyz`, `/metrics`, authenticated drain/resume and structured decision logs are available.
 
-**Delivery gate** A client can point at one gateway URL, stream a completion, and correlate the selected prefiller with the worker that served it. Under controlled load, a cold worker can win when the hot worker's queue is long. Start with the [tested CUDA 12.9 profile](docs/results/mooncake-2p1d-a100.md) and qualify additional vLLM versions individually.
+**Evidence** The [gateway A100 run](docs/results/gateway-2p1d-a100.md) covers routing, transfer, streaming, concurrent admission and drain/resume. CPU tests cover busy-worker routing and failure cleanup. Sustained overload, realistic model sizes and additional vLLM versions still need qualification.
 
 ## 2. Worker lifecycle and independent decode placement
 
-Add a worker registry with health, draining, and epoch changes. Separate serving availability from cache freshness. A healthy worker with a lost or stale event stream can serve in load-only mode after its cached affinity is invalidated. Restore cache-aware placement once its current inventory is recovered. Exclude unreachable or draining workers from new admission and let their active requests finish where possible.
+**Next milestone.** The process-local registry already tracks health, draining, engine epochs and independent cache freshness. Extend it with tested lifecycle transitions under real traffic: worker restart during prefill, decoder loss during SSE, gateway shutdown during a handoff, and expired replay recovery. Make backend abort acknowledgement explicit before reclaiming remote resources or allowing any retry.
 
-Extend the adapter to select both workers for a handoff and support 2P2D with decode-side admission and a per-decoder in-flight budget. Add chat completions once the backend chat template and token boundaries are verified. Propagate cancellation to the backend. Retry only when the backend can confirm that the request has not been admitted.
+Both workers are already selected independently with per-worker in-flight limits. Qualify 2P2D under asymmetric decoder load. Add chat completions after verifying backend chat-template token boundaries, then support request-level TTFT and TPOT observations. HTTP cancellation is implemented; acknowledged GPU/connector cleanup requires backend-specific evidence.
 
 **Delivery gate** Restart or drain each role during traffic. Verify worker selection, admission counts and cleanup across the failure, then run a 2P2D workload in which the two decode workers receive different amounts of work.
 
@@ -51,10 +51,17 @@ Publish a container and a versioned configuration with a reproducible example de
 
 **Delivery gate** Bring up the documented deployment from a clean checkout, collect its metrics, drain a worker, and roll back a gateway upgrade without losing the configuration or the ability to explain routing behavior.
 
-## First gateway changes
+## Release progression
 
-1. Add the configuration, gateway entry point and backend dispatch adapter. Exercise one streaming request through the selected prefiller's proxy.
-2. Connect live load and worker health to placement. Add an atomic reservation and release around dispatch, with tests for timeouts and cancellation.
-3. Publish one runnable 2P1D gateway deployment and compare load-only and cache-aware routing on the same request trace.
+| Milestone | Concrete deliverable | Acceptance evidence |
+| --- | --- | --- |
+| 0.1 gateway foundation | Installable service, direct Mooncake handoff, KV affinity, admission and operations | CPU failure tests and the recorded 2P1D functional run. |
+| 0.2 lifecycle and clients | Chat API, 2P2D qualification, backend cancellation contract, per-request latency | Real worker failures/restarts and asymmetric decode-load results. |
+| 0.3 offload | One supported LMCache host path and tier-aware cost decisions | Evict/restore counter trace, measured restore cost and recomputation crossover. |
+| 0.4 transfer control | Cross-host TCP/RDMA profiles and bounded transfer concurrency | Repeated link-pressure experiment with attributable stage latency. |
+| 0.5 operations | Versioned deployment bundle, dashboard, upgrade/rollback and soak testing | Clean install, sustained workload, fault matrix and reproducible rollback. |
+| 1.0 qualification | Stable API/configuration, supported compatibility matrix and documented resource envelope | Published correctness, failure, duration and capacity results on realistic models. |
+
+Ship each milestone as a coherent code change with tests, documentation, upstream provenance and reproducible evidence. Do not attach a production-ready label to a milestone until its acceptance work is complete. Dates follow implementation and access to test resources; a weekly schedule is a review cadence, not a requirement to manufacture commits.
 
 For performance comparisons, keep the offered load, model, topology and SLO fixed. Capture request-level failures, timestamps and backend versions in the existing [experiment format](docs/benchmarking.md).

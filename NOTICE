@@ -1,0 +1,11 @@
+PD Serve Lab
+Copyright 2026 PD Serve Lab contributors
+
+The Mooncake handoff protocol field construction in pdserve/gateway/backend.py
+adapts the example protocol in vLLM's mooncake_connector_proxy.py.
+Copyright contributors to the vLLM project. SPDX-License-Identifier: Apache-2.0.
+https://github.com/vllm-project/vllm/blob/v0.27.1/examples/disaggregated/mooncake_connector/mooncake_connector_proxy.py
+
+The gateway's sha256/pickle block identity follows vLLM's cache hash contract.
+The gateway does not bundle vLLM, Mooncake, or LMCache. Those projects and all
+Python dependencies retain their respective licenses.

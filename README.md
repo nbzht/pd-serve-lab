@@ -1,8 +1,50 @@
 # PD Serve Lab
 
-PD Serve Lab is a benchmark and regression harness for prefill/decode disaggregation. Define one workload, compare a baseline and candidates, and retain the request traces, SLO metrics, stage measurements and input hashes from each run. The harness uses the Python 3.10+ standard library. It can consume vLLM serving benchmarks and PD stage events, or replay a configurable model on a CPU.
+PD Serve Lab provides a cache-aware serving gateway for disaggregated LLM inference, with an experiment toolkit for evaluating routing changes. The gateway admits client requests, selects prefill and decode workers from live load and KV events, coordinates a Mooncake handoff, and owns the request through completion or cancellation.
+
+**Status: alpha.** The independent gateway has a real A100 2P1D functional check and CPU failure-path tests. Its current scope is one model, one gateway process, single-rank vLLM workers and GPU-resident cache affinity. Host offload, cross-host transfer scheduling, HA, chat and production performance qualification remain open work. See [the delivery roadmap](ROADMAP.md).
+
+## Serve requests
+
+```sh
+pip install '.[serve]'
+# Set PDSERVE_API_KEY and PDSERVE_ADMIN_KEY, then configure existing workers.
+pdserve serve --config examples/gateway.json --check
+pdserve serve --config examples/gateway.json
+```
+
+The [gateway guide](docs/gateway.md) covers worker setup, the completion API, streaming, deadlines, admission, drain/resume, metrics, container deployment and the GPU smoke. The gateway runs without a vLLM installation; model workers run vLLM and Mooncake separately.
+
+| Capability | Current implementation |
+| --- | --- |
+| Client API | `/v1/completions` with text or token IDs, JSON or SSE; `/v1/models`. |
+| P/D placement | Live worker health/load, prefill prefix affinity, independent decode choice, atomic reservations. |
+| Lifecycle | Bounded admission, deadlines, HTTP cancellation, drain/resume, restart epochs, stale-cache fallback. |
+| Operations | Bearer authentication, separate admin key, readiness/liveness, Prometheus metrics, JSON decision logs. |
+| Delivery | Installable wheel, CLI, non-root container recipe, CPU CI, reproducible GPU launcher. |
+| Evaluation | Deterministic replay, vLLM result ingestion, stage traces, SLO regression reports. |
+
+The [recorded gateway run](docs/results/gateway-2p1d-a100.md) selected the warm prefiller with 48 measured prefix-hit tokens. An eight-request burst with a four-request admission budget completed four requests and returned four HTTP 429 responses; all reservations were released. This is a functional result with a tiny random checkpoint, not a production performance claim.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Client --> Gateway[Admission / routing / lifecycle]
+    Events[Health + load + KV events] --> Gateway
+    Gateway --> P[Prefill pool]
+    Gateway --> D[Decode pool]
+    P -->|Mooncake KV transfer| D
+    D -->|JSON / SSE| Gateway
+    Gateway --> Metrics[Metrics + decision logs]
+    Metrics --> Evaluation[Benchmark and regression toolkit]
+```
+
+The routing and lifecycle code lives in this repository. vLLM executes the model; Mooncake moves KV data. The handoff follows the upstream connector protocol, with attribution in [NOTICE](NOTICE). Reuse of additional backends is tracked against concrete compatibility and measurement gates.
 
 ## Run an experiment
+
+The experiment toolkit uses the Python 3.10+ standard library. Define one workload, compare a baseline and candidates, and retain request traces, SLO metrics, stage measurements and input hashes. It can consume vLLM serving benchmarks and PD stage events or replay a configurable model on a CPU.
 
 ```sh
 python -m pdserve experiment examples/routing-experiment.json --out-dir runs/routing
@@ -55,7 +97,11 @@ The discrete-event model assumes serial workers, one transfer link, fixed token 
 ## Development
 
 ```sh
+pip install '.[serve]' build
 python -m unittest discover -s tests -v
+python -m build
 ```
 
 See [Contributing](CONTRIBUTING.md) for fixtures and adapter work and [Roadmap](ROADMAP.md) for deployment and research milestones.
+
+Released under [Apache-2.0](LICENSE). See [NOTICE](NOTICE) for upstream attribution.

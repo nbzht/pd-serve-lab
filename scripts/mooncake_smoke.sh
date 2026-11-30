@@ -20,13 +20,15 @@ START_TIMEOUT=${PD_START_TIMEOUT:-300}
 PROTOCOL=${PD_MOONCAKE_PROTOCOL:-tcp}
 GPU_UTILIZATION=${PD_GPU_MEMORY_UTILIZATION:-0.60}
 RELEASE=${PD_VLLM_RELEASE:-0.34.0}
+ENTRYPOINT=${PD_ENTRYPOINT:-proxy}
+[[ "$ENTRYPOINT" == proxy || "$ENTRYPOINT" == gateway ]] || { echo 'Invalid PD_ENTRYPOINT'; exit 2; }
 case "$RELEASE" in
   0.34.0)
     PIN=62d4bc3c7e33b1b6c906e233e6af2d3506c482ca
     PROXY_SHA=ed6d75b20026fd8714748e6bd3803b1ddaf3857f76ab6f397dbce52582d2e16f
     ;;
   0.27.1)
-    [[ "$PREFILL_COUNT" -eq 2 ]] || { echo 'Use vLLM v0.34.0 for the 1P1D transfer-byte smoke.' >&2; exit 2; }
+    [[ "$PREFILL_COUNT" -eq 2 || "$ENTRYPOINT" == gateway ]] || { echo 'Use vLLM v0.34.0 for the 1P1D transfer-byte smoke.' >&2; exit 2; }
     PIN=6e448d0ea9bf3d88d898b65449ca6dc2aec170ac
     PROXY_SHA=f8dd08a4548c2b32464e5dab67aa2a5d8925f5e9caed6403c83e888f509fdd51
     export PYTHONHASHSEED=${PYTHONHASHSEED:-0}
@@ -51,7 +53,7 @@ assigned=$(nvidia-smi -i "$devices" --query-gpu=uuid --format=csv,noheader)
 [[ $(printf '%s\n' "$assigned" | sort -u | wc -l) -eq ${#gpus[@]} ]] || {
   echo 'Select a different physical GPU for each worker.' >&2; exit 2;
 }
-runtime=$("$PYTHON" - "$BASE" "$PORT_COUNT" "$GPU_UTILIZATION" "$RELEASE" "$PROXY_SCRIPT" "$PROXY_SHA" <<'PY'
+runtime=$("$PYTHON" - "$BASE" "$PORT_COUNT" "$GPU_UTILIZATION" "$RELEASE" "$PROXY_SCRIPT" "$PROXY_SHA" "$ENTRYPOINT" <<'PY'
 from contextlib import ExitStack
 from hashlib import sha256
 from importlib.metadata import PackageNotFoundError, version
@@ -61,8 +63,8 @@ import sys
 
 from mooncake import engine
 
-base, count, budget, release, proxy, expected = sys.argv[1:]
-if sha256(Path(proxy).read_bytes()).hexdigest() != expected:
+base, count, budget, release, proxy, expected, entrypoint = sys.argv[1:]
+if entrypoint == "proxy" and sha256(Path(proxy).read_bytes()).hexdigest() != expected:
     raise SystemExit(f"Use the unmodified Mooncake proxy from vLLM v{release}.")
 if version("vllm").split("+", 1)[0] != release:
     raise SystemExit(f"Use vLLM v{release}.")
@@ -115,6 +117,7 @@ trap 'exit 143' TERM
 
 export VLLM_HOST_IP=${VLLM_HOST_IP:-127.0.0.1}
 export VLLM_KV_EVENTS_USE_INT_BLOCK_HASHES=0
+export PYTHONHASHSEED=${PYTHONHASHSEED:-0}
 common=(serve "$MODEL" --host 127.0.0.1 --enforce-eager --block-size 16 --max-model-len 512
         --gpu-memory-utilization "$GPU_UTILIZATION" --enable-prefix-caching --prefix-caching-hash-algo sha256)
 producer=$(printf '{"kv_connector":"MooncakeConnector","kv_role":"kv_producer","kv_connector_extra_config":{"mooncake_protocol":"%s"}}' "$PROTOCOL")
@@ -157,6 +160,31 @@ for i in "${!prefill_gpus[@]}"; do
   wait_ready "${prefill_logs[i]}" curl -fs --max-time 2 -o /dev/null "http://127.0.0.1:${prefill_ports[i]}/health"
 done
 wait_ready decode curl -fs --max-time 2 -o /dev/null "http://127.0.0.1:$DECODE/health"
+if [[ "$ENTRYPOINT" == gateway ]]; then
+  export PD_SMOKE_API_KEY PD_SMOKE_ADMIN_KEY
+  PD_SMOKE_API_KEY=$("$PYTHON" -c 'import secrets; print(secrets.token_hex(24))')
+  PD_SMOKE_ADMIN_KEY=$("$PYTHON" -c 'import secrets; print(secrets.token_hex(24))')
+  "$PYTHON" - "$MODEL" "$RELEASE" "$BASE" "$PREFILL_COUNT" "$IPC_DIR" "$OUT/gateway.json" <<'PY'
+import json, os, sys
+model, release, base, count, ipc, output = sys.argv[1:]
+base, count = int(base), int(count)
+config = {"model": model, "vllm_release": release, "port": base + 2,
+          "hash_seed": os.environ["PYTHONHASHSEED"], "max_inflight": 4,
+          "max_prompt_tokens": 256, "max_output_tokens": 64,
+          "api_key_env": "PD_SMOKE_API_KEY", "admin_api_key_env": "PD_SMOKE_ADMIN_KEY",
+          "prefills": [{"id": f"p{i}", "url": f"http://127.0.0.1:{base + i * 4}",
+                        "bootstrap": f"http://127.0.0.1:{base + i * 3 + 3}",
+                        "kv_replay": f"ipc://{ipc}/p{i}-replay.sock"} for i in range(count)],
+          "decodes": [{"id": "d0", "url": f"http://127.0.0.1:{base + 1}"}]}
+with open(output, "x") as f:
+    json.dump(config, f, indent=2)
+PY
+  setsid "$PYTHON" -m pdserve serve --config "$OUT/gateway.json" > "$OUT/gateway.log" 2>&1 &
+  pids+=("$!")
+  wait_ready gateway curl -fs --max-time 2 -o /dev/null "http://127.0.0.1:$((BASE+2))/readyz"
+  "$PYTHON" -m pdserve.gateway_probe --config "$OUT/gateway.json" --output "$OUT/evidence.json"
+  exit
+fi
 for i in "${!prefill_gpus[@]}"; do
   setsid "$PYTHON" -u "$PROXY_SCRIPT" \
     --host 127.0.0.1 --port "${proxy_ports[i]}" --prefill "http://127.0.0.1:${prefill_ports[i]}" "${bootstrap_ports[i]}" \

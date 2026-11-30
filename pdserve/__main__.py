@@ -88,6 +88,8 @@ def route(argv):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "serve":
+        return serve(argv[1:])
     if argv and argv[0] == "experiment":
         return experiment(argv[1:])
     if argv and argv[0] == "vllm-export":
@@ -95,6 +97,32 @@ def main(argv=None):
     if argv and argv[0] == "route":
         return route(argv[1:])
     return simulate(argv)
+
+
+def serve(argv):
+    parser = argparse.ArgumentParser(prog="pdserve serve", description="Serve requests through a Mooncake P/D pool.")
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--check", action="store_true", help="validate configuration without starting a server")
+    args = parser.parse_args(argv)
+    try:
+        import logging
+        import uvicorn
+        from .gateway.app import create_app
+        from .gateway.config import GatewayConfig
+        config = GatewayConfig.load(args.config)
+        app = create_app(config)
+    except ImportError as exc:
+        parser.error(f"install gateway dependencies with pip install '.[serve]': {exc}")
+    except (ValueError, OSError, KeyError) as exc:
+        parser.error(str(exc))
+    if args.check:
+        print("Gateway configuration valid")
+        return 0
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    uvicorn.run(app, host=config.host, port=config.port, workers=1, timeout_graceful_shutdown=15,
+                limit_concurrency=config.max_inflight + 64)
+    return 0
 
 
 if __name__ == "__main__":

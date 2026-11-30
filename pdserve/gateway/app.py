@@ -1,0 +1,299 @@
+"""ASGI application with bounded admission and request-scoped backend ownership."""
+
+import asyncio
+from contextlib import asynccontextmanager, suppress
+import json
+import logging
+import os
+import secrets
+from time import monotonic
+from uuid import uuid4
+
+import httpx
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, generate_latest
+from pydantic import ValidationError
+from starlette.requests import ClientDisconnect
+
+from .backend import Backend, BackendError, Handoff
+from .config import Completion
+from .pool import Overloaded, Pool, Unavailable
+
+
+LOG = logging.getLogger("pdserve.requests")
+
+
+def error(status, message, request_id):
+    return JSONResponse({"error": {"message": message, "type": "gateway_error", "code": status}},
+                        status_code=status, headers={"X-Request-Id": request_id})
+
+
+class OwnedResponse(StreamingResponse):
+    def __init__(self, iterator, close, deadline, **kwargs):
+        super().__init__(iterator, **kwargs)
+        self.close = close
+        self.deadline = deadline
+
+    async def __call__(self, scope, receive, send):
+        try:
+            # Include downstream socket backpressure. Allow a bounded 100 ms to
+            # flush a terminal SSE error after the backend deadline has fired.
+            await asyncio.wait_for(super().__call__(scope, receive, send),
+                                   max(0, self.deadline - monotonic()) + 0.1)
+        finally:
+            task = asyncio.create_task(self.close())
+            await asyncio.shield(task)
+
+
+def create_app(config, *, transport=None):
+    pool = Pool(config)
+    registry = CollectorRegistry()
+    requests = Counter("pdserve_requests_total", "Finished requests by outcome", ["outcome"], registry=registry)
+    routes = Counter("pdserve_routes_total", "Admitted worker pairs", ["prefill", "decode"], registry=registry)
+    latency = Histogram("pdserve_request_seconds", "Gateway request duration", registry=registry)
+    active = Gauge("pdserve_inflight", "Requests admitted by this gateway", registry=registry)
+    health = Gauge("pdserve_worker_ready", "Fresh serving health by worker", ["worker"], registry=registry)
+    cache = Gauge("pdserve_worker_cache_ready", "Usable KV inventory by worker", ["worker"], registry=registry)
+    api_key = os.environ[config.api_key_env] if config.api_key_env else None
+    backend_key = os.environ[config.backend_api_key_env] if config.backend_api_key_env else None
+    admin_key = os.environ[config.admin_api_key_env] if config.admin_api_key_env else None
+    if api_key == "" or backend_key == "" or admin_key == "":
+        raise ValueError("configured API key environment variable is empty")
+
+    async def collect(worker, prefill):
+        while True:
+            await app.state.backend.poll(worker, prefill)
+            await asyncio.sleep(config.poll_interval_s)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        headers = {"Authorization": f"Bearer {backend_key}"} if backend_key else {}
+        async with httpx.AsyncClient(headers=headers, transport=transport, timeout=config.request_timeout_s,
+                                     limits=httpx.Limits(max_connections=config.max_inflight * 3 + 32),
+                                     trust_env=False) as client:
+            app.state.backend = Backend(config, client)
+            jobs = [asyncio.create_task(collect(w, prefill))
+                    for workers, prefill in ((pool.prefills, True), (pool.decodes, False)) for w in workers]
+            try:
+                yield
+            finally:
+                pool.closing = True
+                for job in jobs:
+                    job.cancel()
+                await asyncio.gather(*jobs, return_exceptions=True)
+
+    app = FastAPI(title="PD Serve Lab", version="0.1.0", lifespan=lifespan)
+    app.state.pool = pool
+    app.state.registry = registry
+
+    @app.get("/healthz")
+    async def healthz():
+        return {"status": "alive"}
+
+    @app.get("/readyz")
+    async def readyz():
+        return JSONResponse({"ready": pool.ready()}, status_code=200 if pool.ready() else 503)
+
+    @app.get("/metrics")
+    async def metrics():
+        for worker in pool.prefills + pool.decodes:
+            available = worker.available(monotonic(), config.health_ttl_s)
+            health.labels(worker.config.id).set(available)
+            cache.labels(worker.config.id).set(available and worker.cache_ready)
+        return Response(generate_latest(registry), media_type="text/plain; version=0.0.4")
+
+    def authorized(request):
+        return api_key is None or secrets.compare_digest(request.headers.get("authorization", ""), "Bearer " + api_key)
+
+    def admin_authorized(request):
+        return admin_key is not None and secrets.compare_digest(
+            request.headers.get("authorization", ""), "Bearer " + admin_key)
+
+    @app.get("/admin/workers")
+    async def workers(request: Request):
+        if not admin_authorized(request):
+            return error(401 if admin_key else 404, "admin API unavailable or unauthorized", uuid4().hex)
+        return {"workers": [{"id": w.config.id, "ready": w.available(monotonic(), config.health_ttl_s),
+                             "draining": w.draining, "inflight": w.inflight,
+                             "observed_requests": w.observed_requests, "cache_ready": w.cache_ready,
+                             "cached_blocks": len(w.blocks), "epoch": w.epoch, "last_error": w.error}
+                            for w in pool.prefills + pool.decodes]}
+
+    @app.post("/admin/workers/{worker_id}/{action}")
+    async def drain(worker_id: str, action: str, request: Request):
+        if not admin_authorized(request):
+            return error(401 if admin_key else 404, "admin API unavailable or unauthorized", uuid4().hex)
+        worker = next((w for w in pool.prefills + pool.decodes if w.config.id == worker_id), None)
+        if worker is None or action not in ("drain", "resume"):
+            return error(404, "unknown worker or action", uuid4().hex)
+        worker.draining = action == "drain"
+        return {"id": worker_id, "draining": worker.draining, "inflight": worker.inflight}
+
+    @app.get("/v1/models")
+    async def models(request: Request):
+        if not authorized(request):
+            return error(401, "invalid API key", uuid4().hex)
+        return {"object": "list", "data": [{"id": config.model, "object": "model", "owned_by": "pdserve"}]}
+
+    @app.post("/v1/completions")
+    async def completions(request: Request):
+        request_id = uuid4().hex
+        start = monotonic()
+        deadline = start + config.request_timeout_s
+        if not authorized(request):
+            return error(401, "invalid API key", request_id)
+        try:
+            pool.enter()
+        except (Unavailable, Overloaded) as exc:
+            status = 503 if isinstance(exc, Unavailable) else 429
+            requests.labels(str(status)).inc()
+            return error(status, str(exc), request_id)
+        active.inc()
+        handoff = None
+        lease = None
+        released = False
+        outcome = "cancelled"
+        body_read = asyncio.Event()
+
+        async def close():
+            nonlocal released
+            if released:
+                return
+            released = True
+            try:
+                if handoff is not None:
+                    await handoff.close()
+            finally:
+                if lease is not None:
+                    lease.release()
+                pool.active -= 1
+                active.dec()
+                requests.labels(outcome).inc()
+                latency.observe(monotonic() - start)
+                LOG.info(json.dumps({"request_id": request_id, "outcome": outcome,
+                                     "elapsed_s": monotonic() - start,
+                                     "prefill": lease.prefill.config.id if lease else None,
+                                     "decode": lease.decode.config.id if lease else None}))
+
+        async def prepare():
+            nonlocal handoff, lease
+            raw = bytearray()
+            async for chunk in request.stream():
+                raw.extend(chunk)
+                if len(raw) > config.max_body_bytes:
+                    raise ValueError("request body exceeds max_body_bytes")
+            body_read.set()
+            body = Completion.model_validate_json(raw)
+            if body.model != config.model or body.max_tokens > config.max_output_tokens:
+                raise ValueError("model or output token limit differs from gateway configuration")
+            if isinstance(body.prompt, str):
+                candidates = [w for w in pool.prefills if w.available(monotonic(), config.health_ttl_s)]
+                if not candidates:
+                    raise Unavailable("no tokenizer worker is available")
+                tokens = await app.state.backend.tokenize(candidates[0], body.prompt)
+            else:
+                tokens = body.prompt
+            if len(tokens) > config.max_prompt_tokens:
+                raise ValueError("prompt exceeds max_prompt_tokens")
+            lease = pool.reserve(request_id, tokens)
+            payload = body.model_dump(exclude_none=True)
+            payload["prompt"] = tokens
+            handoff = Handoff(app.state.backend, lease, payload, request_id, deadline)
+            routes.labels(lease.prefill.config.id, lease.decode.config.id).inc()
+            LOG.info(json.dumps({"request_id": request_id, "event": "route",
+                                 "decode": lease.decode.config.id, "decision": lease.decision}))
+            first = await handoff.start()
+            if not body.stream:
+                chunks = bytearray(first)
+                while True:
+                    try:
+                        chunks.extend(await handoff.next())
+                    except StopAsyncIteration:
+                        break
+                    if len(chunks) > 16 * 1024 * 1024:
+                        raise BackendError("backend response exceeds size limit")
+                await handoff.finish()
+                try:
+                    decoded = json.loads(chunks)
+                    if not isinstance(decoded, dict) or not decoded.get("choices"):
+                        raise ValueError("missing choices")
+                except (ValueError, TypeError) as exc:
+                    raise BackendError("invalid decoder JSON response") from exc
+                first = bytes(chunks)
+            return body.stream, first
+
+        try:
+            preparation = asyncio.create_task(prepare())
+            try:
+                while not preparation.done():
+                    # is_disconnected consumes ASGI receive messages; never race the body reader.
+                    if body_read.is_set() and await request.is_disconnected():
+                        raise asyncio.CancelledError()
+                    await asyncio.wait({preparation}, timeout=min(0.1, max(0, deadline - monotonic())))
+                    if monotonic() >= deadline:
+                        raise TimeoutError("request deadline exceeded")
+                streaming, first = preparation.result()
+            finally:
+                if not preparation.done():
+                    preparation.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await preparation
+        except (asyncio.CancelledError, ClientDisconnect):
+            await close()
+            raise
+        except (ValueError, ValidationError, Unavailable, Overloaded, httpx.HTTPError, BackendError,
+                TimeoutError, asyncio.TimeoutError, StopAsyncIteration) as exc:
+            if isinstance(exc, (ValueError, ValidationError)):
+                status, message = 400, "invalid request parameters"
+            elif isinstance(exc, (Unavailable, Overloaded)):
+                status, message = (503 if isinstance(exc, Unavailable) else 429), str(exc)
+            elif isinstance(exc, (TimeoutError, asyncio.TimeoutError, httpx.TimeoutException)):
+                status, message = 504, "backend request timed out"
+            else:
+                status, message = 502, "backend request failed"
+            outcome = str(status)
+            await close()
+            return error(status, message, request_id)
+        except BaseException:
+            await close()
+            raise
+
+        async def stream():
+            nonlocal outcome
+            pending = b""
+            saw_done = False
+            try:
+                if not streaming:
+                    yield first
+                    outcome = "success"
+                    return
+                chunk = first
+                while True:
+                    pending += chunk
+                    while b"\n\n" in pending:
+                        frame, pending = pending.split(b"\n\n", 1)
+                        if frame.strip() == b"data: [DONE]":
+                            saw_done = True
+                        else:
+                            yield frame + b"\n\n"
+                    if len(pending) > 1024 * 1024:
+                        raise BackendError("decoder SSE frame exceeds size limit")
+                    try:
+                        chunk = await handoff.next()
+                    except StopAsyncIteration:
+                        break
+                await handoff.finish()
+                if not saw_done or pending.strip():
+                    raise BackendError("decoder stream ended before DONE")
+                yield b"data: [DONE]\n\n"
+                outcome = "success"
+            except (httpx.HTTPError, BackendError, TimeoutError, asyncio.TimeoutError):
+                outcome = "stream_error"
+                yield b'data: {"error":{"type":"gateway_error","message":"backend stream failed"}}\n\n'
+
+        return OwnedResponse(stream(), close, deadline, media_type="text/event-stream" if streaming else "application/json",
+                             headers={"X-Request-Id": request_id, "X-PD-Prefill": lease.prefill.config.id,
+                                      "X-PD-Decode": lease.decode.config.id})
+
+    return app

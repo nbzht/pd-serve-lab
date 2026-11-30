@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "model": "Qwen/Qwen2.5-0.5B-Instruct",
+  "vllm_release": "0.27.1",
+  "host": "127.0.0.1",
+  "port": 8000,
+  "policy": "kv-aware",
+  "block_tokens": 16,
+  "hash_seed": "0",
+  "max_inflight": 64,
+  "request_timeout_s": 120.0,
+  "api_key_env": "PDSERVE_API_KEY",
+  "admin_api_key_env": "PDSERVE_ADMIN_KEY",
+  "prefills": [
+    {
+      "id": "p0",
+      "url": "http://127.0.0.1:8100",
+      "bootstrap": "http://127.0.0.1:8998",
+      "kv_replay": "tcp://127.0.0.1:5558",
+      "max_inflight": 16
+    },
+    {
+      "id": "p1",
+      "url": "http://127.0.0.1:8200",
+      "bootstrap": "http://127.0.0.1:8999",
+      "kv_replay": "tcp://127.0.0.1:5568",
+      "max_inflight": 16
+    }
+  ],
+  "decodes": [{"id": "d0", "url": "http://127.0.0.1:8300", "max_inflight": 32}]
+}

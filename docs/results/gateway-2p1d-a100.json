@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "source": "pdserve-gateway-mooncake",
+  "topology": "2P1D",
+  "vllm_version": "0.27.1+cu129",
+  "mooncake_version": "0.3.14",
+  "selected_prefill": "p1",
+  "selected_decode": "d0",
+  "request_id": "4bfb96f72f30410aa02d9d2f88093da1",
+  "native_hash_match": true,
+  "routing_counter_delta": {
+    "p0": {
+      "vllm:prefix_cache_queries_total": 0,
+      "vllm:prefix_cache_hits_total": 0
+    },
+    "p1": {
+      "vllm:prefix_cache_queries_total": 81,
+      "vllm:prefix_cache_hits_total": 48
+    },
+    "decode": {
+      "vllm:external_prefix_cache_hits_total": 33
+    }
+  },
+  "stream_done": true,
+  "text_prompt": true,
+  "concurrent_requests": [
+    {
+      "status": 200,
+      "prefill": "p0",
+      "decode": "d0"
+    },
+    {
+      "status": 200,
+      "prefill": "p1",
+      "decode": "d0"
+    },
+    {
+      "status": 200,
+      "prefill": "p0",
+      "decode": "d0"
+    },
+    {
+      "status": 200,
+      "prefill": "p1",
+      "decode": "d0"
+    },
+    {
+      "status": 429,
+      "prefill": null,
+      "decode": null
+    },
+    {
+      "status": 429,
+      "prefill": null,
+      "decode": null
+    },
+    {
+      "status": 429,
+      "prefill": null,
+      "decode": null
+    },
+    {
+      "status": 429,
+      "prefill": null,
+      "decode": null
+    }
+  ],
+  "drain_resume": true,
+  "worker_inflight_after_burst": {
+    "p0": 0,
+    "p1": 0,
+    "d0": 0
+  },
+  "total_counter_delta": {
+    "p0": {
+      "vllm:prefix_cache_queries_total": 196,
+      "vllm:prefix_cache_hits_total": 0
+    },
+    "p1": {
+      "vllm:prefix_cache_queries_total": 293,
+      "vllm:prefix_cache_hits_total": 48
+    },
+    "decode": {
+      "vllm:external_prefix_cache_hits_total": 441
+    }
+  }
+}

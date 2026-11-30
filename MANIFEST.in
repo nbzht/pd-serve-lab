@@ -1,0 +1,4 @@
+include README.md ROADMAP.md CONTRIBUTING.md Dockerfile
+recursive-include docs *.md *.json
+recursive-include examples *.json *.jsonl
+recursive-include scripts *.py *.sh
