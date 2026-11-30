@@ -15,7 +15,8 @@ PYTHON=${PD_PYTHON:-python}
 BASE=${PD_PORT_BASE:-18500}
 START_TIMEOUT=${PD_START_TIMEOUT:-300}
 PROTOCOL=${PD_MOONCAKE_PROTOCOL:-tcp}
-PIN=0c57b4195da4a6b69a7725908e428053e51e51b8
+GPU_UTILIZATION=${PD_GPU_MEMORY_UTILIZATION:-0.60}
+PIN=62d4bc3c7e33b1b6c906e233e6af2d3506c482ca
 
 [[ $(uname -s) == Linux ]] || { echo 'The Mooncake launcher requires Linux.' >&2; exit 2; }
 [[ "$PREFILL_GPU" != "$DECODE_GPU" ]] || { echo 'Select two different GPUs.' >&2; exit 2; }
@@ -26,11 +27,13 @@ PIN=0c57b4195da4a6b69a7725908e428053e51e51b8
 "$PYTHON" -c 'from importlib.metadata import version; from mooncake.engine import TransferEngine; import sys; sys.exit(0 if version("vllm").split("+", 1)[0] == "0.34.0" else "Use vLLM v0.34.0.")'
 assigned=$(nvidia-smi -i "$PREFILL_GPU,$DECODE_GPU" --query-gpu=uuid --format=csv,noheader)
 [[ $(printf '%s\n' "$assigned" | sort -u | wc -l) -eq 2 ]] || { echo 'Select two different physical GPUs.' >&2; exit 2; }
-"$PYTHON" - "$BASE" <<'PY'
+"$PYTHON" - "$BASE" "$GPU_UTILIZATION" <<'PY'
 from contextlib import ExitStack
 import socket
 import sys
 
+if not 0 < float(sys.argv[2]) <= 1:
+    raise SystemExit("PD_GPU_MEMORY_UTILIZATION must be greater than 0 and at most 1.")
 with ExitStack() as stack:
     for port in range(int(sys.argv[1]), int(sys.argv[1]) + 4):
         server = stack.enter_context(socket.socket())
@@ -74,7 +77,7 @@ trap 'exit 143' TERM
 export VLLM_HOST_IP=${VLLM_HOST_IP:-127.0.0.1}
 export VLLM_KV_EVENTS_USE_INT_BLOCK_HASHES=0
 common=(serve "$MODEL" --host 127.0.0.1 --enforce-eager --block-size 16 --max-model-len 512
-        --gpu-memory-utilization 0.60 --enable-prefix-caching --prefix-caching-hash-algo sha256)
+        --gpu-memory-utilization "$GPU_UTILIZATION" --enable-prefix-caching --prefix-caching-hash-algo sha256)
 producer=$(printf '{"kv_connector":"MooncakeConnector","kv_role":"kv_producer","kv_connector_extra_config":{"mooncake_protocol":"%s"}}' "$PROTOCOL")
 consumer=${producer/kv_producer/kv_consumer}
 events=$(printf '{"enable_kv_cache_events":true,"publisher":"zmq","endpoint":"%s","replay_endpoint":"%s","topic":"pd-kv"}' "$PUB" "$REPLAY")
