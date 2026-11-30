@@ -22,7 +22,7 @@ The final run used source commit [`f64e514`](https://github.com/nbzht/pd-serve-l
 
 The image's CUDA 13 Mooncake package was overridden with the CUDA 12 build in the test environment. Match the installed connector binary to the actual CUDA runtime. The model had been created by `scripts/mooncake_fixture.py`.
 
-Gateway dependency versions are recorded in the JSON evidence. The standalone Dockerfile is a separate delivery artifact: its build on this host was blocked while resolving `python:3.12-slim`, because the image service returned HTML instead of image metadata. That standalone image is not covered by the successful vLLM-container run.
+Gateway dependency versions are recorded in the JSON evidence. The standalone Dockerfile is a separate delivery artifact. Its build on the GPU host was blocked while resolving `python:3.12-slim`, because the image service returned HTML instead of image metadata. Subsequent [GitHub CI on `fb2e75a`](https://github.com/nbzht/pd-serve-lab/actions/runs/46377022688) successfully built that standalone image and ran its installed CLI configuration check as the non-root container user. Both Python 3.10 and 3.12 jobs also passed the CPU suite, package builds and reference experiments. The GPU handoff evidence above still refers to the qualified vLLM-container environment.
 
 ## Observations
 

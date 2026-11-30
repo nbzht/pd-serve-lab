@@ -21,7 +21,7 @@ The [gateway guide](docs/gateway.md) covers worker setup, the completion API, st
 | P/D placement | Live worker health/load, prefill prefix affinity, independent decode choice, atomic reservations. |
 | Lifecycle | Bounded admission, deadlines, HTTP cancellation, drain/resume, restart epochs, stale-cache fallback. |
 | Operations | Bearer authentication, separate admin key, readiness/liveness, Prometheus metrics, JSON decision logs. |
-| Delivery | Installable wheel, CLI, non-root container recipe, CPU test suite, reproducible GPU launcher. |
+| Delivery | Installable wheel, CLI, non-root container, [CPU and container CI](https://github.com/nbzht/pd-serve-lab/actions/workflows/ci.yml), reproducible GPU launcher. |
 | Evaluation | Deterministic replay, vLLM result ingestion, stage traces, SLO regression reports. |
 
 The [recorded gateway run](docs/results/gateway-2p1d-a100.md) selected the warm prefiller with 48 measured prefix-hit tokens. An eight-request burst with a four-request admission budget completed four requests and returned four HTTP 429 responses; all reservations were released. This is a functional result with a tiny random checkpoint, not a production performance claim.
