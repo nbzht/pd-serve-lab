@@ -23,6 +23,8 @@ The placement router ranks workers by queued work, reusable prefix blocks and th
 
 Use the [Mooncake 1P1D guide](docs/mooncake-1p1d.md) to start two vLLM workers, feed the prefiller's live KV replay events into the router, and check the upstream proxy and connector transfer counters.
 
+The [live 2P1D comparison](docs/mooncake-2p1d.md) sends the same request shape through two routing policies on two prefills with one decoder. The [recorded A100 run](docs/results/mooncake-2p1d-a100.md) traces each decision to the prefiller that served it and its observed prefix hits.
+
 ## Inspect a routing change
 
 | Router | GPU hits | Host hits | p95 prefill queue | p95 decode queue | p95 TTFT |

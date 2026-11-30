@@ -12,6 +12,8 @@ The placement router ranks prefill workers using cache residency, the cost of re
 
 The current integration boundary is normalized metadata. An engine or connector adapter owns token hashing, event delivery and execution. The caller verifies the selected epoch and dispatches the request. Dispatch-side admission and actual cache retrieval belong to the serving layer. Worker state is in memory and can be rebuilt by replaying authoritative snapshots.
 
+The [live 2P1D probe](mooncake-2p1d.md) compares the policies against the same observed worker state before dispatching each measured request to its selected prefiller.
+
 ## Replay a placement scenario
 
 ```sh

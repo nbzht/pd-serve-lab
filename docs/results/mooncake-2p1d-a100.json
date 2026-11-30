@@ -1,0 +1,187 @@
+{
+  "schema_version": 1,
+  "source": "vllm-mooncake-2p1d",
+  "vllm_version": "0.27.1+cu129",
+  "model": "/work/routing-input",
+  "block_tokens": 16,
+  "trials": {
+    "load-only": {
+      "publishers": {
+        "p0": {
+          "sequence": null,
+          "gpu_blocks": 0
+        },
+        "p1": {
+          "sequence": 0,
+          "gpu_blocks": 3
+        }
+      },
+      "resident_prefix_tokens": {
+        "p1": 48,
+        "p0": 0
+      },
+      "decision": {
+        "schema_version": 1,
+        "request_id": "load-only",
+        "policy": "load-only",
+        "worker_id": "p0",
+        "candidates": [
+          {
+            "worker_id": "p0",
+            "epoch": 1,
+            "seq": 1,
+            "predicted_us": 810,
+            "queue_us": 0,
+            "prefill_us": 810,
+            "restore_us": 0,
+            "cold_prefill_us": 810,
+            "reused_tokens": {
+              "gpu": 0,
+              "host": 0,
+              "remote": 0
+            }
+          },
+          {
+            "worker_id": "p1",
+            "epoch": 1,
+            "seq": 1,
+            "predicted_us": 810,
+            "queue_us": 0,
+            "prefill_us": 810,
+            "restore_us": 0,
+            "cold_prefill_us": 810,
+            "reused_tokens": {
+              "gpu": 0,
+              "host": 0,
+              "remote": 0
+            }
+          }
+        ],
+        "excluded": {}
+      },
+      "prime_response": {
+        "prompt_tokens": 49,
+        "output_tokens": 4
+      },
+      "prime_counter_delta": {
+        "p0": {
+          "vllm:prefix_cache_queries_total": 0,
+          "vllm:prefix_cache_hits_total": 0
+        },
+        "p1": {
+          "vllm:prefix_cache_queries_total": 49,
+          "vllm:prefix_cache_hits_total": 0
+        },
+        "decode": {
+          "vllm:external_prefix_cache_hits_total": 49
+        }
+      },
+      "response": {
+        "prompt_tokens": 81,
+        "output_tokens": 4
+      },
+      "counter_delta": {
+        "p0": {
+          "vllm:prefix_cache_queries_total": 81,
+          "vllm:prefix_cache_hits_total": 0
+        },
+        "p1": {
+          "vllm:prefix_cache_queries_total": 0,
+          "vllm:prefix_cache_hits_total": 0
+        },
+        "decode": {
+          "vllm:external_prefix_cache_hits_total": 33
+        }
+      }
+    },
+    "kv-aware": {
+      "publishers": {
+        "p0": {
+          "sequence": 0,
+          "gpu_blocks": 5
+        },
+        "p1": {
+          "sequence": 1,
+          "gpu_blocks": 6
+        }
+      },
+      "resident_prefix_tokens": {
+        "p1": 48,
+        "p0": 0
+      },
+      "decision": {
+        "schema_version": 1,
+        "request_id": "kv-aware",
+        "policy": "kv-aware",
+        "worker_id": "p1",
+        "candidates": [
+          {
+            "worker_id": "p1",
+            "epoch": 1,
+            "seq": 3,
+            "predicted_us": 330,
+            "queue_us": 0,
+            "prefill_us": 330,
+            "restore_us": 0,
+            "cold_prefill_us": 810,
+            "reused_tokens": {
+              "gpu": 48,
+              "host": 0,
+              "remote": 0
+            }
+          },
+          {
+            "worker_id": "p0",
+            "epoch": 1,
+            "seq": 3,
+            "predicted_us": 810,
+            "queue_us": 0,
+            "prefill_us": 810,
+            "restore_us": 0,
+            "cold_prefill_us": 810,
+            "reused_tokens": {
+              "gpu": 0,
+              "host": 0,
+              "remote": 0
+            }
+          }
+        ],
+        "excluded": {}
+      },
+      "prime_response": {
+        "prompt_tokens": 49,
+        "output_tokens": 4
+      },
+      "prime_counter_delta": {
+        "p0": {
+          "vllm:prefix_cache_queries_total": 0,
+          "vllm:prefix_cache_hits_total": 0
+        },
+        "p1": {
+          "vllm:prefix_cache_queries_total": 49,
+          "vllm:prefix_cache_hits_total": 0
+        },
+        "decode": {
+          "vllm:external_prefix_cache_hits_total": 49
+        }
+      },
+      "response": {
+        "prompt_tokens": 81,
+        "output_tokens": 4
+      },
+      "counter_delta": {
+        "p0": {
+          "vllm:prefix_cache_queries_total": 0,
+          "vllm:prefix_cache_hits_total": 0
+        },
+        "p1": {
+          "vllm:prefix_cache_queries_total": 81,
+          "vllm:prefix_cache_hits_total": 48
+        },
+        "decode": {
+          "vllm:external_prefix_cache_hits_total": 33
+        }
+      }
+    }
+  }
+}

@@ -17,6 +17,8 @@ The launcher uses one producer, one consumer and one proxy. It defaults to TCP f
 
 The smoke expects two successful completions, at least two resident GPU blocks for the repeated prefix, increases in both Mooncake bytes and transfer-count metrics, and no increase in transfer or receive failures. Use an isolated pair so concurrent traffic cannot produce the metric delta. The evidence records routing inputs and connector counters. The load value in this isolated smoke is fixed at zero. These checks establish connectivity and cache reuse in the tested topology; the benchmark harness measures performance separately.
 
+Use the [2P1D comparison](mooncake-2p1d.md) to exercise selection between two live prefills and check which worker receives each request.
+
 ## Against an existing pair
 
 Start the upstream proxy with exactly one prefiller and decoder. Configure the prefiller's `--kv-events-config` with `enable_kv_cache_events`, a `zmq` publisher, `replay_endpoint` and `topic`. Use a single full-attention KV group at data-parallel rank 0, with prefix caching enabled, SHA-256 block hashing and byte-format hashes. Run with the same vLLM version and a cold test prefix.
