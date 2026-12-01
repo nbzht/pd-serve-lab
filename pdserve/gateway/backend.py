@@ -131,12 +131,13 @@ class Backend:
 class Handoff:
     """Own both backend requests until completion, failure or disconnect."""
 
-    def __init__(self, backend, lease, body, request_id, deadline):
+    def __init__(self, backend, lease, body, request_id, deadline, trace):
         self.backend = backend
         self.lease = lease
         self.body = body
         self.request_id = request_id
         self.deadline = deadline
+        self.trace = trace
         self.prefill_task = None
         self.decode_task = None
         self.response = None
@@ -160,16 +161,34 @@ class Handoff:
             self.prefill_task.result()
             watchers.discard(self.prefill_task)
 
+    async def run_prefill(self):
+        self.trace.mark("prefill_dispatch")
+        await self.backend.prefill(self.lease, self.body, self.request_id)
+        self.trace.mark("prefill_response")
+        self.lease.finish_prefill()
+
+    async def run_decode(self):
+        self.trace.mark("decode_dispatch")
+        response = await self.backend.decode(self.lease, self.body, self.request_id)
+        self.trace.mark("decode_headers")
+        return response
+
     async def start(self):
-        self.prefill_task = asyncio.create_task(self.backend.prefill(self.lease, self.body, self.request_id))
-        self.decode_task = asyncio.create_task(self.backend.decode(self.lease, self.body, self.request_id))
+        self.prefill_task = asyncio.create_task(self.run_prefill())
+        self.decode_task = asyncio.create_task(self.run_decode())
         self.response = await self.wait(self.decode_task)
         self.iterator = self.response.aiter_bytes()
         return await self.next()
 
     async def next(self):
         self.next_task = asyncio.create_task(self.iterator.__anext__())
-        return await self.wait(self.next_task)
+        try:
+            chunk = await self.wait(self.next_task)
+        except StopAsyncIteration:
+            self.trace.mark("decode_eof")
+            raise
+        self.trace.mark("decode_first_byte")
+        return chunk
 
     async def finish(self):
         await asyncio.wait_for(asyncio.shield(self.prefill_task), max(0, self.deadline - monotonic()))

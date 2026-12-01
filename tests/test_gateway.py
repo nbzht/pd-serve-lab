@@ -32,6 +32,19 @@ def healthy(pool):
 
 
 class PoolTests(unittest.TestCase):
+    def test_prefill_work_and_handoff_ownership_release_independently(self):
+        pool = Pool(config())
+        healthy(pool)
+        lease = pool.reserve("a", [1] * 65)
+        lease.finish_prefill()
+        lease.finish_prefill()
+        self.assertEqual(lease.prefill.reserved_us, 0)
+        self.assertEqual(lease.prefill.inflight, 1)
+        lease.release()
+        lease.finish_prefill()
+        lease.release()
+        self.assertTrue(all(w.inflight == 0 and w.reserved_us == 0 for w in pool.prefills + pool.decodes))
+
     def test_reservations_affect_next_request_and_release_once(self):
         pool = Pool(config())
         healthy(pool)
@@ -165,6 +178,16 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             chunks = [b'data: {"choices":[{"text":"x"}]}\n', b'\ndata: [DO', b'NE]\n\n']
             if self.mode == "truncated":
                 chunks = chunks[:1]
+            elif self.mode == "metadata_only":
+                chunks = [b': keepalive\r\n\r\ndata: {"choices":[{"text":""}]}\r\n\r\n',
+                          b'data: {"choices":[],"usage":{"completion_tokens":0}}\r\n\r\n',
+                          b'data: [DONE]\r\n\r\n']
+            elif self.mode == "crlf":
+                chunks = [b': keepalive\r', b'\n\r\ndata: {"choices":[{"text":""}]}\r\n\r\n',
+                          b'data: {"choices":[{"text":"private answer"}]}\r\n\r\n',
+                          b'data: [DONE]\r\n\r\n']
+            elif self.mode == "fail_after_content":
+                chunks = [b'data: {"choices":[{"text":"partial"}]}\n\n']
         else:
             chunks = [b'{"choices":[{"text":"x"}],"usage":{"completion_tokens":1}}']
         stream = BodyStream(chunks, wait)
@@ -177,6 +200,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
     def assert_released(self):
         self.assertEqual(self.app.state.pool.active, 0)
         self.assertTrue(all(w.inflight == 0 for w in self.app.state.pool.prefills + self.app.state.pool.decodes))
+        self.assertTrue(all(w.reserved_us == 0 for w in self.app.state.pool.prefills))
         self.assertTrue(all(s.closed for s in self.streams))
 
     async def test_nonstream_handoff_and_metrics(self):
@@ -194,6 +218,73 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assert_released()
         metrics = await self.client.get("/metrics")
         self.assertIn('pdserve_requests_total{outcome="success"} 1.0', metrics.text)
+
+    async def test_request_observations_cover_stream_content_and_no_content(self):
+        self.mode = "crlf"
+        with self.assertLogs("pdserve.requests", level="INFO") as captured:
+            response = await self.send(stream=True)
+        records = [json.loads(r.getMessage()) for r in captured.records]
+        terminal = [r for r in records if r.get("event") == "request_end"]
+        self.assertEqual(len(terminal), 1)
+        record = terminal[0]
+        self.assertEqual(record["request_id"], response.headers["x-request-id"])
+        self.assertEqual(record["outcome"], "success")
+        self.assertLessEqual(record["first_content_s"], record["elapsed_s"])
+        self.assertEqual(record["prompt_tokens"], 65)
+        self.assertIsNone(record["completion_tokens"])
+        self.assertIn("prefill_http", record["durations_s"])
+        self.assertIn("tokenization", record["durations_s"])
+        self.assertIn("response_complete", record["offsets_us"])
+        self.assertNotIn("private answer", json.dumps(records))
+        self.assertNotIn("hello", json.dumps(records))
+        self.mode = "metadata_only"
+        with self.assertLogs("pdserve.requests", level="INFO") as captured:
+            response = await self.send(stream=True)
+        terminal = [json.loads(r.getMessage()) for r in captured.records if '"request_end"' in r.getMessage()]
+        self.assertEqual(terminal[0]["outcome"], "success")
+        self.assertIsNone(terminal[0]["first_content_s"])
+        self.assertEqual(terminal[0]["completion_tokens"], 0)
+        metrics = (await self.client.get("/metrics")).text
+        self.assertIn('pdserve_stream_first_content_seconds_count{outcome="success"} 1.0', metrics)
+        self.assertIn('pdserve_stage_seconds_count{outcome="success",stage="prefill_http"} 2.0', metrics)
+        self.assert_released()
+
+    async def test_buffered_completion_does_not_invent_first_token_latency(self):
+        with self.assertLogs("pdserve.requests", level="INFO") as captured:
+            await self.send(prompt=[1] * 65)
+        terminal = [json.loads(r.getMessage()) for r in captured.records if '"request_end"' in r.getMessage()][0]
+        self.assertIsNone(terminal["first_content_s"])
+        self.assertEqual(terminal["completion_tokens"], 1)
+        self.assertNotIn("tokenization", terminal["durations_s"])
+        self.assert_released()
+
+    async def test_rejections_have_exactly_one_terminal_observation(self):
+        with self.assertLogs("pdserve.requests", level="INFO") as captured:
+            await self.client.post("/v1/completions", headers={"Authorization": "bad"}, json={})
+            self.app.state.pool.active = self.cfg.max_inflight
+            try:
+                await self.send()
+            finally:
+                self.app.state.pool.active = 0
+            await self.send(prompt=[])
+        terminal = [json.loads(r.getMessage()) for r in captured.records if '"request_end"' in r.getMessage()]
+        self.assertEqual([r["outcome"] for r in terminal], ["401", "429", "400"])
+        self.assertTrue(all(r["first_content_s"] is None and r["prefill"] is None for r in terminal))
+        self.assert_released()
+
+    async def test_failed_stream_keeps_content_observation_out_of_success_bucket(self):
+        self.mode = "fail_after_content"
+        with self.assertLogs("pdserve.requests", level="INFO") as captured:
+            response = await self.send(stream=True)
+        terminal = [json.loads(r.getMessage()) for r in captured.records if '"request_end"' in r.getMessage()]
+        self.assertEqual(len(terminal), 1)
+        self.assertEqual(terminal[0]["outcome"], "stream_error")
+        self.assertIsNotNone(terminal[0]["first_content_s"])
+        self.assertNotIn("[DONE]", response.text)
+        metrics = (await self.client.get("/metrics")).text
+        self.assertIn('pdserve_stream_first_content_seconds_count{outcome="stream_error"} 1.0', metrics)
+        self.assertNotIn('pdserve_stream_first_content_seconds_count{outcome="success"}', metrics)
+        self.assert_released()
 
     async def test_split_sse_done_and_truncated_stream(self):
         response = await self.send(stream=True)
@@ -220,8 +311,12 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_total_timeout_releases_pair(self):
         self.mode = "wait"
-        response = await self.send()
+        with self.assertLogs("pdserve.requests", level="INFO") as captured:
+            response = await self.send()
         self.assertEqual(response.status_code, 504)
+        terminal = [json.loads(r.getMessage()) for r in captured.records if '"request_end"' in r.getMessage()]
+        self.assertEqual([r["outcome"] for r in terminal], ["504"])
+        self.assertIsNone(terminal[0]["first_content_s"])
         self.assert_released()
 
     async def test_client_cancellation_and_global_admission(self):
@@ -234,6 +329,33 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
+        self.assert_released()
+
+    async def test_completed_prefill_does_not_charge_a_long_decode_to_the_queue(self):
+        self.mode = "wait"
+        task = asyncio.create_task(self.send(prompt=[1] * 65))
+        try:
+            await asyncio.wait_for(self.started.wait(), 1)
+            pool = self.app.state.pool
+            warm = pool.prefills[0]
+            # The HTTP prefill has completed, but the decoder is still blocked.
+            self.assertEqual(warm.reserved_us, 0)
+            # Retain handoff ownership until decode finishes; this is not an
+            # acknowledgement that the connector has freed remote KV memory.
+            self.assertEqual(warm.inflight, 1)
+            self.assertEqual(pool.decodes[0].inflight, 1)
+            warm.blocks = set(prefix_keys([1] * 65, 16, "0"))
+            warm.cache_ready = True
+            probe = pool.reserve("next", [1] * 65)
+            try:
+                self.assertEqual(probe.prefill.config.id, "p0")
+                self.assertEqual(probe.decision["candidates"][0]["queue_us"], 0)
+            finally:
+                probe.release()
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
         self.assert_released()
 
     async def test_done_is_withheld_until_prefill_finishes(self):

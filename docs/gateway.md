@@ -57,10 +57,13 @@ flowchart LR
     P -->|Mooncake KV transfer| D
     D --> S[Response stream]
     S --> C
-    S --> L[Release both reservations]
+    P --> W[Release completed prefill work estimate]
+    S --> L[Release handoff ownership]
 ```
 
 Prefill scoring reuses `PlacementRouter`. Queue cost is the larger of gateway-reserved work and the observed request count times `queue_us_per_request`. The new request's uncached tokens add `prefill_us_per_token` each. These coefficients are explicit heuristics, not calibrated latency predictions. A busy warm worker can lose to a cold idle worker. Decoder selection minimizes the larger of local reservations and observed requests, then worker ID. Each role has a `max_inflight` limit. Reservation and release run synchronously on the same event loop; no other request can interleave between selection and reservation.
+
+The prefill work estimate is released when its successful HTTP response has been fully read. A long-running decode therefore no longer contributes that completed work to subsequent prefill queue scores. Both workers' `inflight` handoff counts remain reserved until the whole request is closed, because a prefill response does not acknowledge remote KV-buffer release. Observed backend load can still conservatively affect scoring until the next poll. `/admin/workers` exposes `reserved_prefill_us` separately from `inflight`; `/metrics` exposes `pdserve_prefill_reserved_seconds` by prefiller.
 
 Hashing follows the qualified vLLM sha256/pickle protocol. At least the final prompt token is recomputed; aligned prompts cannot claim reuse of every token. Routing intersects only the requested prefix with each worker inventory, avoiding a copy of the entire KV inventory per request.
 
@@ -78,7 +81,36 @@ curl -X POST http://127.0.0.1:8000/admin/workers/p0/resume -H "Authorization: Be
 
 Draining stops new reservations on that worker and preserves existing requests. Wait for its `inflight` count to become zero before stopping it. Drain state is process-local and resets on restart. `/healthz` reports the process is alive; `/readyz` returns 503 when either role has no available worker. Readiness is independent of temporary request saturation.
 
-`/metrics` exposes completed request outcomes, route counts by worker pair, gateway in-flight requests, end-to-end request duration, worker readiness and cache-inventory readiness. Request logs contain the generated request ID, route candidate scores, selected workers, outcome and elapsed time. They omit prompt content and credentials. Metrics and health endpoints are unauthenticated for private monitoring; restrict their network reachability. The duration histogram is not a TTFT or TPOT measurement. Use the existing [benchmark ingestion](benchmarking.md) for those measurements.
+`/metrics` exposes completion-request outcomes (including authentication, validation and capacity rejection), route counts by worker pair, in-flight requests, request duration, worker readiness and cache-inventory readiness. Metrics and health endpoints are unauthenticated for private monitoring; restrict their network reachability.
+
+## Request observations
+
+The `pdserve.requests` logger emits a route record and exactly one `request_end` record for each handled completion request, including rejection, timeout and cancellation. Terminal records have `schema_version: 1`, request ID, model/policy, worker IDs, prefiller epoch, outcome, known token counts, `elapsed_s`, `first_content_s`, `offsets_us` and `durations_s`. They omit prompt text, prompt token IDs, generated text, credentials and raw backend errors. Observations remain bounded per in-flight request; the application retains no history in memory. Configure log retention in the deployment. An abrupt process crash or lost log delivery can omit terminal records.
+
+All offsets are measured from handler entry on the gateway's monotonic clock. Markers cover admission, optional tokenization, routing, P/D dispatch, prefill HTTP response, decode HTTP headers, first body bytes, first nonempty completion text, body EOF, response completion and terminal cleanup. P and D requests start concurrently; their durations overlap and must not be added into a serial latency breakdown.
+
+| Observation | Meaning and limitation |
+| --- | --- |
+| `pdserve_stream_first_content_seconds{outcome}` / `first_content_s` | Time to the first complete SSE event with nonempty `choices[].text`, before forwarding it. Comments, empty text, usage and `[DONE]` do not count. This is gateway-observed first-content latency, not client-observed TTFT or an exact token timestamp. |
+| `pdserve_stage_seconds{stage,outcome}` / `durations_s` | Available paired intervals: `tokenization`, `routing`, `prefill_http`, `decode_headers`, `decode_body`. HTTP durations include backend queueing and transport; they do not isolate GPU compute or KV transfer. Decode-body duration may include downstream backpressure. |
+| `completion_tokens` | The decoder's reported usage, if present; otherwise null. SSE records may contain several tokens, so chunk count is never used as a token count. |
+| `pdserve_request_seconds` / `elapsed_s` | Handler-to-cleanup duration, including rejection. The histogram mixes outcomes; use outcome counts and the report's separated distributions when comparing runs. |
+
+Buffered JSON completions have no first-content sample. A failed stream that emitted content retains its observation under the failure outcome; it does not enter the successful stream distribution. TPOT and SLO goodput still require a client benchmark with reliable token and run-duration measurements. Continue using [vLLM benchmark ingestion](benchmarking.md) for those results.
+
+Collect a run and summarize its terminal records:
+
+```sh
+pdserve serve --config examples/gateway.json 2> gateway.log
+# Run clients while the gateway is serving, then stop it gracefully.
+pdserve gateway-report gateway.log --output gateway-report.json
+```
+
+The report includes outcome counts, success fraction, first-content sample coverage, nearest-rank p50/p95/p99 in milliseconds, successful stage distributions, elapsed time by outcome and the source log SHA-256. It ignores ordinary server and route log lines, rejects malformed JSON/terminal records, duplicate request IDs and mixed model/policy profiles, and refuses to overwrite an existing report. Keep each runtime/configuration experiment in its own log with its deployment manifest. Null percentiles mean no observation, not zero latency; small-sample tails are descriptive only. The report does not infer throughput or goodput from sums of overlapping request durations.
+
+After installing the package, run `python scripts/gateway_observations_smoke.py --out-dir runs/http-smoke` to exercise real loopback HTTP with synthetic P/D workers. It checks streamed and buffered completions, a real client disconnect, validation/auth rejection, reservation cleanup and the report CLI. The output directory must be new. CI runs this CPU-only protocol check on Python 3.10 and 3.12; its timing values are not GPU or model-performance evidence.
+
+## Shutdown
 
 Uvicorn runs one process with a 15-second graceful shutdown window. Longer requests are cancelled when this window ends. Configuration changes require a restart. Reserve counts are process-local: use one gateway per exclusive worker pool in this release. Multiple replicas against the same pool need shared admission and ownership, which is planned separately.
 

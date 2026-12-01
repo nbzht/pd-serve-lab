@@ -61,11 +61,18 @@ class Lease:
     decision: dict
     engine_id: str
     released: bool = False
+    prefill_finished: bool = False
+
+    def finish_prefill(self):
+        """Release estimated compute work, retaining ownership of the handoff."""
+        if not self.prefill_finished:
+            self.prefill.reserved_us -= self.work_us
+            self.prefill_finished = True
 
     def release(self):
         if not self.released:
+            self.finish_prefill()
             self.prefill.inflight -= 1
-            self.prefill.reserved_us -= self.work_us
             self.decode.inflight -= 1
             self.released = True
 

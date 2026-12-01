@@ -90,6 +90,8 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] == "serve":
         return serve(argv[1:])
+    if argv and argv[0] == "gateway-report":
+        return gateway_report(argv[1:])
     if argv and argv[0] == "experiment":
         return experiment(argv[1:])
     if argv and argv[0] == "vllm-export":
@@ -97,6 +99,22 @@ def main(argv=None):
     if argv and argv[0] == "route":
         return route(argv[1:])
     return simulate(argv)
+
+
+def gateway_report(argv):
+    from .gateway_report import write_gateway_report
+    parser = argparse.ArgumentParser(prog="pdserve gateway-report",
+                                     description="Summarize gateway request_end logs and measurement coverage.")
+    parser.add_argument("log", type=Path)
+    parser.add_argument("--output", type=Path, required=True, help="new JSON report path")
+    args = parser.parse_args(argv)
+    try:
+        report = write_gateway_report(args.log, args.output)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    print(f"{args.output} ({report['requests']} terminal observations, "
+          f"{report['gateway_first_content']['samples']} successful first-content samples)")
+    return 0
 
 
 def serve(argv):

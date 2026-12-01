@@ -12,13 +12,15 @@ from uuid import uuid4
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, generate_latest
+from prometheus_client import CollectorRegistry, Counter, Gauge, generate_latest
 from pydantic import ValidationError
 from starlette.requests import ClientDisconnect
 
 from .backend import Backend, BackendError, Handoff
 from .config import Completion
 from .pool import Overloaded, Pool, Unavailable
+from .observations import RequestMetrics, RequestTrace
+from .sse import CompletionSSE, StreamProtocolError
 
 
 LOG = logging.getLogger("pdserve.requests")
@@ -30,10 +32,12 @@ def error(status, message, request_id):
 
 
 class OwnedResponse(StreamingResponse):
-    def __init__(self, iterator, close, deadline, **kwargs):
+    def __init__(self, iterator, close, deadline, completed, failed, **kwargs):
         super().__init__(iterator, **kwargs)
         self.close = close
         self.deadline = deadline
+        self.completed = completed
+        self.failed = failed
 
     async def __call__(self, scope, receive, send):
         try:
@@ -41,6 +45,16 @@ class OwnedResponse(StreamingResponse):
             # flush a terminal SSE error after the backend deadline has fired.
             await asyncio.wait_for(super().__call__(scope, receive, send),
                                    max(0, self.deadline - monotonic()) + 0.1)
+            self.completed()
+        except (TimeoutError, asyncio.TimeoutError):
+            self.failed("stream_timeout")
+            raise
+        except (asyncio.CancelledError, ClientDisconnect):
+            self.failed("cancelled")
+            raise
+        except BaseException:
+            self.failed("response_error")
+            raise
         finally:
             task = asyncio.create_task(self.close())
             await asyncio.shield(task)
@@ -49,12 +63,13 @@ class OwnedResponse(StreamingResponse):
 def create_app(config, *, transport=None):
     pool = Pool(config)
     registry = CollectorRegistry()
-    requests = Counter("pdserve_requests_total", "Finished requests by outcome", ["outcome"], registry=registry)
+    observations = RequestMetrics(registry, LOG)
     routes = Counter("pdserve_routes_total", "Admitted worker pairs", ["prefill", "decode"], registry=registry)
-    latency = Histogram("pdserve_request_seconds", "Gateway request duration", registry=registry)
     active = Gauge("pdserve_inflight", "Requests admitted by this gateway", registry=registry)
     health = Gauge("pdserve_worker_ready", "Fresh serving health by worker", ["worker"], registry=registry)
     cache = Gauge("pdserve_worker_cache_ready", "Usable KV inventory by worker", ["worker"], registry=registry)
+    work = Gauge("pdserve_prefill_reserved_seconds", "Pending estimated prefill work, excluding completed prefill",
+                 ["worker"], registry=registry)
     api_key = os.environ[config.api_key_env] if config.api_key_env else None
     backend_key = os.environ[config.backend_api_key_env] if config.backend_api_key_env else None
     admin_key = os.environ[config.admin_api_key_env] if config.admin_api_key_env else None
@@ -101,6 +116,8 @@ def create_app(config, *, transport=None):
             available = worker.available(monotonic(), config.health_ttl_s)
             health.labels(worker.config.id).set(available)
             cache.labels(worker.config.id).set(available and worker.cache_ready)
+        for worker in pool.prefills:
+            work.labels(worker.config.id).set(worker.reserved_us / 1_000_000)
         return Response(generate_latest(registry), media_type="text/plain; version=0.0.4")
 
     def authorized(request):
@@ -117,6 +134,7 @@ def create_app(config, *, transport=None):
         return {"workers": [{"id": w.config.id, "ready": w.available(monotonic(), config.health_ttl_s),
                              "draining": w.draining, "inflight": w.inflight,
                              "observed_requests": w.observed_requests, "cache_ready": w.cache_ready,
+                             "reserved_prefill_us": w.reserved_us,
                              "cached_blocks": len(w.blocks), "epoch": w.epoch, "last_error": w.error}
                             for w in pool.prefills + pool.decodes]}
 
@@ -140,16 +158,19 @@ def create_app(config, *, transport=None):
     async def completions(request: Request):
         request_id = uuid4().hex
         start = monotonic()
+        trace = RequestTrace(request_id, config.model, config.policy, start=start)
         deadline = start + config.request_timeout_s
         if not authorized(request):
+            observations.finish(trace, "401")
             return error(401, "invalid API key", request_id)
         try:
             pool.enter()
         except (Unavailable, Overloaded) as exc:
             status = 503 if isinstance(exc, Unavailable) else 429
-            requests.labels(str(status)).inc()
+            observations.finish(trace, str(status))
             return error(status, str(exc), request_id)
         active.inc()
+        trace.mark("admitted")
         handoff = None
         lease = None
         released = False
@@ -169,12 +190,7 @@ def create_app(config, *, transport=None):
                     lease.release()
                 pool.active -= 1
                 active.dec()
-                requests.labels(outcome).inc()
-                latency.observe(monotonic() - start)
-                LOG.info(json.dumps({"request_id": request_id, "outcome": outcome,
-                                     "elapsed_s": monotonic() - start,
-                                     "prefill": lease.prefill.config.id if lease else None,
-                                     "decode": lease.decode.config.id if lease else None}))
+                observations.finish(trace, outcome)
 
         async def prepare():
             nonlocal handoff, lease
@@ -185,9 +201,11 @@ def create_app(config, *, transport=None):
                     raise ValueError("request body exceeds max_body_bytes")
             body_read.set()
             body = Completion.model_validate_json(raw)
+            trace.stream = body.stream
             if body.model != config.model or body.max_tokens > config.max_output_tokens:
                 raise ValueError("model or output token limit differs from gateway configuration")
             if isinstance(body.prompt, str):
+                trace.mark("tokenization_start")
                 candidates = [w for w in pool.prefills if w.available(monotonic(), config.health_ttl_s)]
                 if not candidates:
                     raise Unavailable("no tokenizer worker is available")
@@ -196,16 +214,25 @@ def create_app(config, *, transport=None):
                 tokens = body.prompt
             if len(tokens) > config.max_prompt_tokens:
                 raise ValueError("prompt exceeds max_prompt_tokens")
+            trace.prompt_tokens = len(tokens)
+            trace.mark("prompt_ready")
+            trace.mark("routing_start")
             lease = pool.reserve(request_id, tokens)
+            trace.mark("routed")
+            trace.prefill = lease.prefill.config.id
+            trace.decode = lease.decode.config.id
+            trace.prefill_epoch = lease.prefill.epoch
             payload = body.model_dump(exclude_none=True)
             payload["prompt"] = tokens
-            handoff = Handoff(app.state.backend, lease, payload, request_id, deadline)
+            handoff = Handoff(app.state.backend, lease, payload, request_id, deadline, trace)
             routes.labels(lease.prefill.config.id, lease.decode.config.id).inc()
             LOG.info(json.dumps({"request_id": request_id, "event": "route",
                                  "decode": lease.decode.config.id, "decision": lease.decision}))
             first = await handoff.start()
             if not body.stream:
                 chunks = bytearray(first)
+                if len(chunks) > 16 * 1024 * 1024:
+                    raise BackendError("backend response exceeds size limit")
                 while True:
                     try:
                         chunks.extend(await handoff.next())
@@ -216,10 +243,13 @@ def create_app(config, *, transport=None):
                 await handoff.finish()
                 try:
                     decoded = json.loads(chunks)
-                    if not isinstance(decoded, dict) or not decoded.get("choices"):
+                    if (not isinstance(decoded, dict) or not isinstance(decoded.get("choices"), list)
+                            or not decoded["choices"] or any(not isinstance(c, dict)
+                                                            for c in decoded["choices"])):
                         raise ValueError("missing choices")
                 except (ValueError, TypeError) as exc:
                     raise BackendError("invalid decoder JSON response") from exc
+                trace.observe_completion(decoded)
                 first = bytes(chunks)
             return body.stream, first
 
@@ -261,8 +291,7 @@ def create_app(config, *, transport=None):
 
         async def stream():
             nonlocal outcome
-            pending = b""
-            saw_done = False
+            frames = CompletionSSE()
             try:
                 if not streaming:
                     yield first
@@ -270,29 +299,37 @@ def create_app(config, *, transport=None):
                     return
                 chunk = first
                 while True:
-                    pending += chunk
-                    while b"\n\n" in pending:
-                        frame, pending = pending.split(b"\n\n", 1)
-                        if frame.strip() == b"data: [DONE]":
-                            saw_done = True
-                        else:
-                            yield frame + b"\n\n"
-                    if len(pending) > 1024 * 1024:
-                        raise BackendError("decoder SSE frame exceeds size limit")
+                    for wire, payload, done in frames.feed(chunk):
+                        if payload is not None:
+                            trace.observe_completion(payload)
+                        if not done:
+                            yield wire
                     try:
                         chunk = await handoff.next()
                     except StopAsyncIteration:
                         break
                 await handoff.finish()
-                if not saw_done or pending.strip():
-                    raise BackendError("decoder stream ended before DONE")
+                for wire, payload, done in frames.finish():
+                    if payload is not None:
+                        trace.observe_completion(payload)
+                    if not done:
+                        yield wire
                 yield b"data: [DONE]\n\n"
                 outcome = "success"
-            except (httpx.HTTPError, BackendError, TimeoutError, asyncio.TimeoutError):
+            except (httpx.HTTPError, BackendError, StreamProtocolError, TimeoutError, asyncio.TimeoutError):
                 outcome = "stream_error"
                 yield b'data: {"error":{"type":"gateway_error","message":"backend stream failed"}}\n\n'
 
-        return OwnedResponse(stream(), close, deadline, media_type="text/event-stream" if streaming else "application/json",
+        def completed():
+            if outcome != "cancelled":
+                trace.mark("response_complete")
+
+        def failed(reason):
+            nonlocal outcome
+            outcome = reason
+
+        return OwnedResponse(stream(), close, deadline, completed, failed,
+                             media_type="text/event-stream" if streaming else "application/json",
                              headers={"X-Request-Id": request_id, "X-PD-Prefill": lease.prefill.config.id,
                                       "X-PD-Decode": lease.decode.config.id})
 

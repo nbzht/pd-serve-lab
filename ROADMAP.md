@@ -1,67 +1,87 @@
 # PD Serve Lab development roadmap
 
-Build a deployable control plane for disaggregated LLM serving. It accepts requests, selects a prefill and decode worker, coordinates the handoff, and records the decision. The first target is a single-model vLLM deployment with Mooncake. A small team should be able to deploy it against existing workers and explain which queue, cache tier or transfer constraint drove a routing choice.
+Build a small, deployable prefill router for vLLM disaggregated serving. The immediate problem is **hot-prefix bursts**: many requests share cached context on one prefiller, but sending every request there creates a queue. Decide when waiting for reuse is cheaper than recomputing elsewhere.
 
-## What the project owns
-
-| Component | Responsibility |
-| --- | --- |
-| PD Serve Lab | HTTP entry point, worker health and admission, prefill/decode placement, KV inventory, transfer scheduling, request lifecycle, and decision traces. |
-| vLLM | Model execution, tokenization and cache events. The adapter scopes KV keys to model and tokenizer revisions, block geometry, and cache isolation scope. |
-| Mooncake | The first KV handoff backend. Follow the upstream handoff protocol and reuse the connector for data movement. |
-| LMCache | The first candidate for host KV offload. Qualify the exact worker and connector configuration for restore before using its cache availability in routing. |
-
-[vLLM Mooncake connector](https://docs.vllm.ai/en/v0.34.0/features/mooncake_connector_usage/) · [Dynamo KV-aware routing](https://docs.nvidia.com/dynamo/v1.7.0/kubernetes/kv-aware-routing/using-the-dynamo-frontend) · [LMCache architecture](https://docs.lmcache.ai/developer_guide/architecture.html) · [Mooncake architecture](https://github.com/kvcache-ai/Mooncake/blob/main/docs/source/design/architecture.md)
+Success means lower client-observed tail time to first token (TTFT), useful throughput within service-level objectives (SLO goodput), and predictable behavior when observations become stale. Cache-hit rate is a diagnostic, not the objective. The current implementation has not established a performance advantage.
 
 ## Starting point
 
-The repository includes an independent [serving gateway](docs/gateway.md), a placement engine, deterministic replay, vLLM benchmark ingestion, and a [recorded gateway 2P1D run](docs/results/gateway-2p1d-a100.md). The gateway directly coordinates P/D handoff and has bounded admission, failure cleanup, drain/resume and live KV affinity. It is an alpha service with a qualified functional profile, not a production-qualified serving platform.
+The repository owns a serving gateway, live vLLM KV-event ingestion, cache-aware placement, bounded admission, request reservations and experiment reporting. The [A100 2P1D gateway run](docs/results/gateway-2p1d-a100.md) establishes functional routing and Mooncake handoff with a tiny random model. It does not qualify realistic-model performance.
 
-## 1. Serving gateway
+Today, `pdserve/gateway/pool.py` estimates pending work from reservations and an observed request count multiplied by a configured constant. Completed prefill HTTP requests release their work estimate while retaining handoff ownership until request termination. `pdserve/placement.py` estimates prefill cost from uncached tokens multiplied by another constant. These are baselines; they do not model execution progress, continuous batching, cached-context attention cost or prediction uncertainty.
 
-**Implemented.** `python -m pdserve serve --config CONFIG` serves a static worker pool for one model. `/v1/completions` supports text, token IDs and streaming, with bounded request duration and fail-fast admission. Routing blocks use the backend tokenizer and a verified hash contract. One request ID connects gateway logs and the backend adapter. HTTP 429 reports capacity limits and HTTP 503 reports an unavailable pool.
+The first performance profile is one public 7–8B dense model with a pinned revision, two single-rank prefills and one decoder on one A100 host, using vLLM and Mooncake. Start from the already functionally qualified worker versions and record any compatibility changes. Freeze tokenizer, precision, block/hash configuration, scheduler settings and connector configuration for each comparison. Keep the decoder and transfer path the same across routing arms.
 
-The gateway reuses `PlacementRouter` and the existing vLLM KV feed, dispatches directly to selected workers, refreshes health and load, and reserves estimated work before dispatch. Reservations are released on completion, cancellation or failure. `/readyz`, `/metrics`, authenticated drain/resume and structured decision logs are available.
+## What the project owns
 
-**Evidence** The [gateway A100 run](docs/results/gateway-2p1d-a100.md) covers routing, transfer, streaming, concurrent admission and drain/resume. CPU tests cover busy-worker routing and failure cleanup. Sustained overload, realistic model sizes and additional vLLM versions still need qualification.
+| Component | Responsibility in the focused profile |
+| --- | --- |
+| PD Serve Lab | Request entry, prefill choice, cache freshness, pending-work accounting, bounded admission, lifecycle and decision/latency evidence. |
+| vLLM | Tokenization, execution, scheduler behavior and authoritative KV events. |
+| Mooncake | KV transfer through its existing vLLM connector. |
 
-## 2. Worker lifecycle and independent decode placement
+Generic cache-aware load balancing is established work. [Dynamo routing](https://docs.nvidia.com/dynamo/latest/knowledge-base/modular-components/router/routing-concepts) already combines cache credits with active load and supports duration-based prefill accounting. Establish a useful implementation and measured operating envelope; do not present a cache-plus-load score as a new algorithm or claim superiority without a qualified comparison.
 
-**Next milestone.** The process-local registry already tracks health, draining, engine epochs and independent cache freshness. Extend it with tested lifecycle transitions under real traffic: worker restart during prefill, decoder loss during SSE, gateway shutdown during a handoff, and expired replay recovery. Make backend abort acknowledgement explicit before reclaiming remote resources or allowing any retry.
+## 1. Measure the routing decision
 
-Both workers are already selected independently with per-worker in-flight limits. Qualify 2P2D under asymmetric decoder load. Add chat completions after verifying backend chat-template token boundaries, then support request-level TTFT and TPOT observations. HTTP cancellation is implemented; acknowledged GPU/connector cleanup requires backend-specific evidence.
+**Implemented foundation:** request-scoped monotonic stage observations, outcome-separated first-content metrics, terminal records for rejection/failure/cancellation, and `gateway-report` with sample coverage. The gateway observes HTTP boundaries; client TTFT/TPOT, realistic-model qualification and GPU/connector stage measurements remain open gates.
 
-**Delivery gate** Restart or drain each role during traffic. Verify worker selection, admission counts and cleanup across the failure, then run a 2P2D workload in which the two decode workers receive different amounts of work.
+Connect each request to admission, dispatch, prefill response, decode dispatch, first streamed token and termination. Use monotonic durations within a process; do not subtract unsynchronized worker clocks. Separate HTTP stage durations from GPU compute and connector transfer time. A gateway-observed prefill response time is not a pure GPU-time label.
 
-## 3. Host offload and tier-aware placement
+Record candidate cache overlap, observation age, pending work, score components and the selected worker. Keep inputs available for offline replay. Cache-event sequence gaps and restart epochs must invalidate reuse assumptions. Collect failures, rejections and cancellations as well as successful requests.
 
-Add a cache-backend adapter and qualify one LMCache host-offload configuration. Verify that the vLLM worker can use Mooncake handoff and LMCache restore together before enabling both connectors on it. Start with a bounded GPU and host budget and record lookup, eviction, restore bytes and restore time. Keep backend residency authoritative. Carry namespace and freshness through the lookup so the router can compare the cost of reusing a prefix with the cost of computing it again.
+**Delivery gate:** realistic-model request-level TTFT/TPOT/E2E observations, explicit missing-measurement coverage, decision traces and backend identities. Verify that cancellation and worker restart cannot leave reservations stuck or reuse an old worker's cache inventory. Preserve the functional smoke as a fast compatibility check.
 
-**Delivery gate** Evict a GPU prefix, restore it from host memory, and attribute the bytes and wait time to the request. Show that a sufficiently slow restore selects recomputation. Evaluate a shared cache backend after this path is repeatable.
+## 2. Establish a reproducible baseline
 
-## 4. Transfer scheduling across hosts
+Use identical tokenized requests and open-loop arrival schedules across arms. Compare round robin, least loaded, cache-only affinity and the current static cache-plus-load policy. Add a pinned, supported Dynamo KV-router configuration as an external reference when its model, backend, topology and workload can be matched. Record additional stack differences and tuning; an unmatched comparison is descriptive, not an algorithm ranking.
 
-Extend Mooncake from single-host TCP to qualified cross-host TCP and RDMA configurations. Add link-aware placement, limits on simultaneous handoffs, and admission pressure from busy links and decoders. Track transfer queue time, bytes, duration, timeouts and connector errors under a shared request ID.
+| Workload family | Question |
+| --- | --- |
+| Fixed popular prefix with bursts | When does the queue on the warm worker outweigh reuse? |
+| Changing popular prefix | How quickly does placement react, and does it oscillate? |
+| Long/short prompts with mixed reuse | Are work estimates accurate, and do long requests starve? |
+| Cold, low-reuse traffic | What overhead or regression does the router introduce? |
 
-**Delivery gate** Compare fixed TCP and RDMA setups under the same workload. Under a burst, demonstrate bounded in-flight handoffs and attribute changes in tail TTFT to prefill, transfer or decode queueing.
+Sweep offered load from underloaded through saturation. Separate cold-start and warm-cache experiments, reset state between arms and alternate run order. Match output-length distributions and decode capacity. A saturated decoder can dominate TTFT regardless of prefill placement; report transfer and decode observations before attributing a latency change to the router.
 
-## 5. Deployment and operations
+**Delivery gate:** a runnable experiment bundle with pinned inputs, at least five independent repetitions per operating point, raw outcomes and uncertainty. Choose sample sizes adequate for the reported tail percentile. Set SLOs, improvement targets and regression tolerances before evaluating the candidate, not after seeing its results.
 
-Publish a container and a versioned configuration with a reproducible example deployment, a compatibility table and upgrade instructions. Add dashboards for TTFT, TPOT, SLO goodput, cache tier hits, handoff latency, and worker health. Package a Kubernetes deployment after the single-host and cross-host paths have stable settings and drain behavior.
+## 3. Predict the reuse-versus-recompute crossover
 
-**Delivery gate** Bring up the documented deployment from a clean checkout, collect its metrics, drain a worker, and roll back a gateway upgrade without losing the configuration or the ability to explain routing behavior.
+Replace fixed per-token constants with a bounded empirical model qualified for the selected model/GPU/runtime profile. Account for uncached tokens, cached context length and observable active work. Reusing a prefix does not make subsequent attention free. Establish a held-out prediction baseline before adding online adaptation.
+
+Model pending-work progress without assuming vLLM is a serial FIFO server. The completed-prefill work estimate is already released independently from P/D handoff ownership. Extend accounting to work still executing using verified backend observations; keep decode occupancy separately owned. Verify completion, timeout, cancellation and restart transitions before changing that accounting.
+
+Report error by workload regime and uncertainty relevant to choosing workers. Bound online updates, detect stale profiles and fall back to the qualified static policy when observations are insufficient. Log the fallback reason. The initial score predicts prefill readiness; validate its effect on full client TTFT rather than claiming to predict every downstream stage.
+
+**Delivery gate:** demonstrate both sides of the measured crossover between waiting on a warm worker and recomputing on an idle one. Publish prediction errors and adverse cases. Evaluate held-out traces and workload phases as well as calibration requests.
+
+## 4. Control hot-prefix overload
+
+Use the qualified model and current reservations to distribute bursts without sending all arrivals to the same apparently idle worker. Preserve atomic reservations, bounded admission and conservative fallback. Add damping only when measured feedback noise or stale observations demonstrate a need.
+
+Evaluate ablations for cache knowledge, progress accounting and adaptation. First establish what placement alone achieves with existing workers and the connector; explicit cache migration or replication is a later decision.
+
+**Delivery gate:** meet the preregistered tail-TTFT target against the strongest qualified baseline on target workloads, within preregistered bounds on SLO goodput, TPOT, errors and cold-traffic regression. Publish non-winning cases. Count rejected and failed offered requests against SLO attainment, so shedding difficult requests cannot manufacture a latency win.
+
+## 5. Deliver the narrow product reliably
+
+Ship one documented deployment profile, versioned configuration, compatibility checks, a container, metrics and an evidence-producing benchmark command. Exercise reconnects, event gaps, worker restart, drain, overload and cancellation during sustained traffic. Qualify backend resource cleanup separately from closing an HTTP connection.
+
+**Delivery gate:** another user can install from a clean checkout, reproduce a supported result, identify unsupported configurations and diagnose a bad routing decision. Publish limits for pool size, workload, resource use and test duration. A stable release requires a demonstrated operating envelope.
 
 ## Release progression
 
-| Milestone | Concrete deliverable | Acceptance evidence |
+| Milestone | Deliverable | Acceptance evidence |
 | --- | --- | --- |
-| 0.1 gateway foundation | Installable service, direct Mooncake handoff, KV affinity, admission and operations | CPU failure tests and the recorded 2P1D functional run. |
-| 0.2 lifecycle and clients | Chat API, 2P2D qualification, backend cancellation contract, per-request latency | Real worker failures/restarts and asymmetric decode-load results. |
-| 0.3 offload | One supported LMCache host path and tier-aware cost decisions | Evict/restore counter trace, measured restore cost and recomputation crossover. |
-| 0.4 transfer control | Cross-host TCP/RDMA profiles and bounded transfer concurrency | Repeated link-pressure experiment with attributable stage latency. |
-| 0.5 operations | Versioned deployment bundle, dashboard, upgrade/rollback and soak testing | Clean install, sustained workload, fault matrix and reproducible rollback. |
-| 1.0 qualification | Stable API/configuration, supported compatibility matrix and documented resource envelope | Published correctness, failure, duration and capacity results on realistic models. |
+| 0.1 foundation | Existing independent gateway and KV-event routing | Recorded 2P1D functional run and CPU failure tests. |
+| 0.2 measurement | Request observations and realistic hot-prefix baseline | Workload matrix, complete outcomes and stage attribution. |
+| 0.3 cost prediction | Qualified pending-work and reuse/recompute model | Held-out errors, lifecycle tests and crossover experiment. |
+| 0.4 routing benefit | Burst handling with the qualified model | Preregistered comparisons, ablations and regression bounds. |
+| 0.5 product qualification | Deployment, diagnostics and sustained tests | Clean install, fault matrix, duration/resource envelope. |
+| 1.0 stable scope | Stable API/configuration for the qualified use case | External reproduction and upgrade/rollback behavior. |
 
-Ship each milestone as a coherent code change with tests, documentation, upstream provenance and reproducible evidence. Do not attach a production-ready label to a milestone until its acceptance work is complete. Dates follow implementation and access to test resources; a weekly schedule is a review cadence, not a requirement to manufacture commits.
+Host offload, remote-cache selection, explicit KV migration/replication, cross-host RDMA scheduling, multi-model routing and HA remain later research directions. Promote one when the measured routing bottleneck justifies it. Chat support should follow a concrete client workload with verified chat-template token boundaries. Preserve existing experiments; distinguish simulated tier behavior from supported live paths.
 
-For performance comparisons, keep the offered load, model, topology and SLO fixed. Capture request-level failures, timestamps and backend versions in the existing [experiment format](docs/benchmarking.md).
+Use the existing [experiment format](docs/benchmarking.md) and [gateway guide](docs/gateway.md). Each release contains a coherent behavior change, relevant tests, source attribution and reproducible evidence. Weekly reviews assess results and select the next bottleneck; they do not require manufactured commits or calendar-based releases.
