@@ -92,6 +92,9 @@ def main(argv=None):
         return serve(argv[1:])
     if argv and argv[0] == "gateway-report":
         return gateway_report(argv[1:])
+    if argv and argv[0] == "profile-prefill":
+        from .gateway.profile import main as profile_prefill
+        return profile_prefill(argv[1:])
     if argv and argv[0] == "experiment":
         return experiment(argv[1:])
     if argv and argv[0] == "vllm-export":

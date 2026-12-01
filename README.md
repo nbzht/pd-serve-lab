@@ -2,7 +2,7 @@
 
 PD Serve Lab provides a cache-aware serving gateway for disaggregated LLM inference, with an experiment toolkit for evaluating routing changes. The gateway admits client requests, selects prefill and decode workers from live load and KV events, coordinates a Mooncake handoff, and owns the request through completion or cancellation.
 
-The current development focus is **prefill routing under hot-prefix bursts**: deciding when waiting for a cached worker is cheaper than recomputing on another worker. The next milestones measure and improve that decision on one pinned vLLM/Mooncake deployment, using client-observed tail TTFT and SLO goodput. Adaptive cost prediction and performance improvements are targets, not capabilities established by the current functional smoke.
+The current development focus is **prefill routing under hot-prefix bursts**: deciding when waiting for a cached worker is cheaper than recomputing on another worker. An optional measured cost profile accounts for each worker's uncached tokens and cached context, and feeds those estimates into burst reservations. Online adaptation and demonstrated performance improvements remain targets; the current functional smoke does not establish them.
 
 **Status: alpha.** The independent gateway has a real A100 2P1D functional check and CPU failure-path tests. Its current scope is one model, one gateway process, single-rank vLLM workers and GPU-resident cache affinity. Host offload, cross-host transfer scheduling, HA, chat and production performance qualification remain open work. See [the delivery roadmap](ROADMAP.md).
 
@@ -21,6 +21,7 @@ The [gateway guide](docs/gateway.md) covers worker setup, the completion API, st
 | --- | --- |
 | Client API | `/v1/completions` with text or token IDs, JSON or SSE; `/v1/models`. |
 | P/D placement | Live worker health/load, prefill prefix affinity, independent decode choice, atomic reservations. |
+| Prefill cost | Per-worker HTTP cost collection, bounded two-dimensional interpolation, separate cost reservations, engine/age/range fallback. |
 | Lifecycle | Bounded admission, deadlines, HTTP cancellation, drain/resume, restart epochs, stale-cache fallback; completed prefill work is released separately from handoff ownership. |
 | Operations | Bearer authentication, separate admin key, readiness/liveness, stage and first-content metrics, JSON decision and terminal request logs. |
 | Delivery | Installable wheel, CLI, non-root container, [CPU and container CI](https://github.com/nbzht/pd-serve-lab/actions/workflows/ci.yml), reproducible GPU launcher. |
@@ -29,6 +30,8 @@ The [gateway guide](docs/gateway.md) covers worker setup, the completion API, st
 Use `pdserve gateway-report gateway.log --output gateway-report.json` to summarize terminal request logs, including outcome counts and first-content measurement coverage. These observations describe the gateway's HTTP path; client TTFT/TPOT and GPU performance still require a live benchmark. See [request observations](docs/gateway.md#request-observations).
 
 The [recorded gateway run](docs/results/gateway-2p1d-a100.md) selected the warm prefiller with 48 measured prefix-hit tokens. An eight-request burst with a four-request admission budget completed four requests and returned four HTTP 429 responses; all reservations were released. This is a functional result with a tiny random checkpoint, not a production performance claim.
+
+Use `pdserve profile-prefill` to collect isolated prefill costs from dedicated workers, then set `cost_profile` in the gateway configuration to route using those measurements. See the [collection-to-routing guide](docs/prefill-cost.md). This capability is opt-in and still needs realistic-model qualification; no sample performance profile is shipped as a hardware default.
 
 ## Architecture
 

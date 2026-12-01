@@ -55,6 +55,8 @@ class GatewayConfig(StrictModel):
     health_ttl_s: float = 5.0
     prefill_us_per_token: PositiveInt = 10
     queue_us_per_request: PositiveInt = 1000
+    cost_profile: str | None = None
+    cost_profile_max_age_s: PositiveInt = 86400
     api_key_env: str | None = None
     backend_api_key_env: str | None = None
     admin_api_key_env: str | None = None
@@ -81,7 +83,11 @@ class GatewayConfig(StrictModel):
 
     @classmethod
     def load(cls, path):
-        return cls.model_validate(json.loads(Path(path).read_text(encoding="utf-8-sig")))
+        path = Path(path)
+        config = cls.model_validate(json.loads(path.read_text(encoding="utf-8-sig")))
+        if config.cost_profile is not None:
+            config.cost_profile = str((path.resolve().parent / config.cost_profile).resolve())
+        return config
 
 
 class Completion(StrictModel):

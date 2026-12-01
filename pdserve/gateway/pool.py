@@ -3,11 +3,12 @@
 from dataclasses import dataclass, field
 import hashlib
 import pickle
-from time import monotonic
+from time import monotonic, time
 
 from ..placement import PlacementRouter
 from ..vllm_kv import block_id
 from .config import WorkerConfig
+from .cost import PrefillCostModel
 
 
 class Unavailable(Exception):
@@ -43,6 +44,8 @@ class Worker:
     blocks: set[str] = field(default_factory=set)
     inflight: int = 0
     reserved_us: int = 0
+    profile_reserved_us: int = 0
+    unprofiled_pending: int = 0
     error: str | None = None
 
     def available(self, now, ttl):
@@ -60,6 +63,7 @@ class Lease:
     work_us: int
     decision: dict
     engine_id: str
+    profile_work_us: int | None = None
     released: bool = False
     prefill_finished: bool = False
 
@@ -67,6 +71,10 @@ class Lease:
         """Release estimated compute work, retaining ownership of the handoff."""
         if not self.prefill_finished:
             self.prefill.reserved_us -= self.work_us
+            if self.profile_work_us is None:
+                self.prefill.unprofiled_pending -= 1
+            else:
+                self.prefill.profile_reserved_us -= self.profile_work_us
             self.prefill_finished = True
 
     def release(self):
@@ -84,6 +92,7 @@ class Pool:
         self.decodes = [Worker(w) for w in config.decodes]
         self.active = 0
         self.closing = False
+        self.cost_model = PrefillCostModel.load(config.cost_profile, config) if config.cost_profile else None
 
     def ready(self):
         now = monotonic()
@@ -123,10 +132,45 @@ class Pool:
                                  "prefix": keys})
         if not decision["worker_id"] or not decodes:
             raise Overloaded("worker request capacity reached")
+        estimates = {}
+        reasons = {}
+        profile_now = time()
+        by_id = {w.config.id: w for w in self.prefills}
+        for candidate in decision["candidates"]:
+            worker = by_id[candidate["worker_id"]]
+            prediction, reason = (self.cost_model.estimate(worker, len(tokens),
+                                  candidate["reused_tokens"]["gpu"], now=profile_now) if self.cost_model
+                                  else (None, "not_configured"))
+            estimates[worker.config.id] = prediction
+            if reason or worker.unprofiled_pending:
+                reasons[worker.config.id] = reason or "unprofiled_pending_work"
+        # Rank every eligible worker in the same model. A cache miss, expired
+        # profile or uncovered request never makes an otherwise healthy worker
+        # disappear, nor compares one worker's measured cost with another's guess.
+        decision["cost_model"] = "profile" if not reasons else "static"
+        decision["cost_fallback"] = reasons
+        decision["cost_profile_id"] = self.cost_model.profile_id if self.cost_model else None
+        for candidate in decision["candidates"]:
+            candidate["static_prefill_us"] = candidate["prefill_us"]
+            if not reasons:
+                worker = by_id[candidate["worker_id"]]
+                candidate["static_cold_prefill_us"] = candidate.pop("cold_prefill_us")
+                candidate.update(estimates[worker.config.id])
+                candidate["queue_us"] = max(worker.profile_reserved_us,
+                                             worker.observed_requests * cfg.queue_us_per_request)
+                candidate["predicted_us"] = candidate["queue_us"] + candidate["prefill_us"]
+        decision["candidates"].sort(key=lambda c: (c["predicted_us"], c["worker_id"]))
+        decision["worker_id"] = decision["candidates"][0]["worker_id"]
         p = next(w for w in self.prefills if w.config.id == decision["worker_id"])
         d = min(decodes, key=lambda w: (w.load, w.config.id))
-        work = decision["candidates"][0]["prefill_us"]
+        work = decision["candidates"][0]["static_prefill_us"]
+        prediction = estimates[p.config.id]
+        profile_work = prediction["prefill_us"] if prediction is not None else None
         p.inflight += 1
         p.reserved_us += work
+        if profile_work is None:
+            p.unprofiled_pending += 1
+        else:
+            p.profile_reserved_us += profile_work
         d.inflight += 1
-        return Lease(p, d, work, decision, p.engine_id)
+        return Lease(p, d, work, decision, p.engine_id, profile_work_us=profile_work)

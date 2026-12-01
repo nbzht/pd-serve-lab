@@ -70,6 +70,8 @@ def create_app(config, *, transport=None):
     cache = Gauge("pdserve_worker_cache_ready", "Usable KV inventory by worker", ["worker"], registry=registry)
     work = Gauge("pdserve_prefill_reserved_seconds", "Pending estimated prefill work, excluding completed prefill",
                  ["worker"], registry=registry)
+    profile_work = Gauge("pdserve_prefill_profile_reserved_seconds", "Pending work estimated by the cost profile",
+                         ["worker"], registry=registry)
     api_key = os.environ[config.api_key_env] if config.api_key_env else None
     backend_key = os.environ[config.backend_api_key_env] if config.backend_api_key_env else None
     admin_key = os.environ[config.admin_api_key_env] if config.admin_api_key_env else None
@@ -118,6 +120,7 @@ def create_app(config, *, transport=None):
             cache.labels(worker.config.id).set(available and worker.cache_ready)
         for worker in pool.prefills:
             work.labels(worker.config.id).set(worker.reserved_us / 1_000_000)
+            profile_work.labels(worker.config.id).set(worker.profile_reserved_us / 1_000_000)
         return Response(generate_latest(registry), media_type="text/plain; version=0.0.4")
 
     def authorized(request):
@@ -135,6 +138,8 @@ def create_app(config, *, transport=None):
                              "draining": w.draining, "inflight": w.inflight,
                              "observed_requests": w.observed_requests, "cache_ready": w.cache_ready,
                              "reserved_prefill_us": w.reserved_us,
+                             "profile_reserved_prefill_us": w.profile_reserved_us,
+                             "unprofiled_pending": w.unprofiled_pending,
                              "cached_blocks": len(w.blocks), "epoch": w.epoch, "last_error": w.error}
                             for w in pool.prefills + pool.decodes]}
 

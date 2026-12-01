@@ -8,7 +8,7 @@ Success means lower client-observed tail time to first token (TTFT), useful thro
 
 The repository owns a serving gateway, live vLLM KV-event ingestion, cache-aware placement, bounded admission, request reservations and experiment reporting. The [A100 2P1D gateway run](docs/results/gateway-2p1d-a100.md) establishes functional routing and Mooncake handoff with a tiny random model. It does not qualify realistic-model performance.
 
-Today, `pdserve/gateway/pool.py` estimates pending work from reservations and an observed request count multiplied by a configured constant. Completed prefill HTTP requests release their work estimate while retaining handoff ownership until request termination. `pdserve/placement.py` estimates prefill cost from uncached tokens multiplied by another constant. These are baselines; they do not model execution progress, continuous batching, cached-context attention cost or prediction uncertainty.
+Today, `pdserve/gateway/pool.py` estimates pending work from reservations and an observed request count multiplied by a configured constant. Completed prefill HTTP requests release their work estimate while retaining handoff ownership until request termination. The default `pdserve/placement.py` policy uses a fixed cost per uncached token. An optional [measured cost profile](docs/prefill-cost.md) now replaces the incoming service estimate and reservation with per-worker interpolation over uncached tokens and cached context. It falls back on expiry, engine change or uncovered work. Execution progress, continuous batching and prediction-error qualification remain open.
 
 The first performance profile is one public 7–8B dense model with a pinned revision, two single-rank prefills and one decoder on one A100 host, using vLLM and Mooncake. Start from the already functionally qualified worker versions and record any compatibility changes. Freeze tokenizer, precision, block/hash configuration, scheduler settings and connector configuration for each comparison. Keep the decoder and transfer path the same across routing arms.
 
@@ -48,6 +48,8 @@ Sweep offered load from underloaded through saturation. Separate cold-start and 
 **Delivery gate:** a runnable experiment bundle with pinned inputs, at least five independent repetitions per operating point, raw outcomes and uncertainty. Choose sample sizes adequate for the reported tail percentile. Set SLOs, improvement targets and regression tolerances before evaluating the candidate, not after seeing its results.
 
 ## 3. Predict the reuse-versus-recompute crossover
+
+**Implemented capability:** `profile-prefill` collects isolated HTTP costs with verified cached-token usage; the serving path consumes the resulting per-engine grid, keeps static/profile reservation ledgers and explains conservative fallback. Synthetic protocol tests establish behavior only. **Next open gate:** collect real-model profiles, measure held-out errors and compare static/profile routing under the same burst workload. The remaining baseline and measurement gates above are not waived.
 
 Replace fixed per-token constants with a bounded empirical model qualified for the selected model/GPU/runtime profile. Account for uncached tokens, cached context length and observable active work. Reusing a prefix does not make subsequent attention free. Establish a held-out prediction baseline before adding online adaptation.
 
