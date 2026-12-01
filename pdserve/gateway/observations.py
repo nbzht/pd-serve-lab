@@ -23,6 +23,7 @@ class RequestTrace:
         self.request_id = request_id
         self.model = model
         self.policy = policy
+        self.api = "completions"
         self.stream = None
         self.prompt_tokens = None
         self.completion_tokens = None
@@ -57,7 +58,8 @@ class RequestTrace:
                      for stage, (begin, end) in STAGES.items()
                      if begin in self.marks and end in self.marks}
         return {"schema_version": 1, "event": "request_end", "request_id": self.request_id,
-                "model": self.model, "policy": self.policy, "stream": self.stream, "outcome": outcome,
+                "model": self.model, "policy": self.policy, "api": self.api,
+                "stream": self.stream, "outcome": outcome,
                 "prefill": self.prefill, "decode": self.decode, "prefill_epoch": self.prefill_epoch,
                 "prompt_tokens": self.prompt_tokens, "completion_tokens": self.completion_tokens,
                 "elapsed_s": self.marks["terminal"], "first_content_s": self.marks.get("first_content"),

@@ -94,9 +94,21 @@ class Backend:
             self.feeds.pop(name, None)
 
     async def tokenize(self, worker, prompt):
-        response = await self.client.post(worker.config.url + "/tokenize",
-                                          json={"model": self.config.model, "prompt": prompt,
-                                                "add_special_tokens": True})
+        return await self._tokenize(worker, {"model": self.config.model, "prompt": prompt,
+                                             "add_special_tokens": True})
+
+    async def tokenize_chat(self, worker, messages):
+        # The worker owns its template and tokenizer. Render once, then send
+        # these exact token IDs through the existing completion handoff.
+        return await self._tokenize(worker, {"model": self.config.model, "messages": messages,
+                                             "add_special_tokens": False,
+                                             "add_generation_prompt": True,
+                                             "continue_final_message": False})
+
+    async def _tokenize(self, worker, payload):
+        response = await self.client.post(worker.config.url + "/tokenize", json=payload)
+        if response.status_code in (400, 422):
+            raise ValueError("worker rejected prompt or chat template input")
         response.raise_for_status()
         try:
             tokens = response.json()["tokens"]
@@ -110,6 +122,7 @@ class Backend:
         payload = dict(body, stream=False, max_tokens=1, kv_transfer_params={
             "do_remote_decode": True, "do_remote_prefill": False, "transfer_id": "xfer-" + request_id,
         })
+        payload.pop("stream_options", None)
         response = await self.client.post(lease.prefill.config.url + "/v1/completions", json=payload,
                                           headers={"X-Request-Id": request_id, "X-data-parallel-rank": "0"})
         response.raise_for_status()

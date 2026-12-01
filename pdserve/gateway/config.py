@@ -90,11 +90,14 @@ class GatewayConfig(StrictModel):
         return config
 
 
-class Completion(StrictModel):
+class StreamOptions(StrictModel):
+    include_usage: bool = False
+
+
+class Sampling(StrictModel):
     model: str
-    prompt: str | list[Annotated[int, Field(strict=True, ge=0)]]
-    max_tokens: PositiveInt = 16
     stream: bool = False
+    stream_options: StreamOptions | None = None
     temperature: float = Field(default=1.0, ge=0, allow_inf_nan=False)
     top_p: float = Field(default=1.0, gt=0, le=1, allow_inf_nan=False)
     top_k: int = Field(default=-1, ge=-1)
@@ -109,9 +112,51 @@ class Completion(StrictModel):
             raise ValueError("top_k must be -1 or positive")
         return value
 
+    @model_validator(mode="after")
+    def streaming_options(self):
+        if self.stream_options is not None and not self.stream:
+            raise ValueError("stream_options requires stream=true")
+        return self
+
+
+class Completion(Sampling):
+    prompt: str | list[Annotated[int, Field(strict=True, ge=0)]]
+    max_tokens: PositiveInt = 16
+
     @field_validator("prompt")
     @classmethod
     def nonempty(cls, value):
         if not value:
             raise ValueError("prompt must be nonempty")
         return value
+
+
+class TextPart(StrictModel):
+    type: Literal["text"]
+    text: str
+
+
+class ChatMessage(StrictModel):
+    role: Literal["system", "developer", "user", "assistant"]
+    content: str | Annotated[list[TextPart], Field(min_length=1)]
+    name: str | None = Field(default=None, min_length=1, max_length=64)
+
+
+class ChatCompletion(Sampling):
+    messages: list[ChatMessage] = Field(min_length=1)
+    max_tokens: PositiveInt | None = None
+    max_completion_tokens: PositiveInt | None = None
+
+    @model_validator(mode="after")
+    def one_token_limit(self):
+        if self.max_tokens is not None and self.max_completion_tokens is not None:
+            raise ValueError("set only one of max_tokens and max_completion_tokens")
+        return self
+
+    @property
+    def output_tokens(self):
+        return self.max_completion_tokens or self.max_tokens or 16
+
+    def completion_payload(self, tokens):
+        payload = self.model_dump(exclude_none=True, exclude={"messages", "max_completion_tokens"})
+        return dict(payload, prompt=tokens, max_tokens=self.output_tokens)

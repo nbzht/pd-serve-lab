@@ -4,6 +4,18 @@ Build a small, deployable prefill router for vLLM disaggregated serving. The imm
 
 Success means lower client-observed tail time to first token (TTFT), useful throughput within service-level objectives (SLO goodput), and predictable behavior when observations become stale. Cache-hit rate is a diagnostic, not the objective. The current implementation has not established a performance advantage.
 
+## Product development sequence
+
+The [architecture and delivery plan](docs/architecture.md) adds a product track alongside performance qualification. The gateway must support a complete application and operator workflow; measurements alone are not a release.
+
+1. **Application entry — implemented:** text Chat Completions, one native rendering step, common P/D token IDs, JSON/SSE response adaptation, an interactive client and a persistent local 1P1D/2P1D launcher.
+2. **Next: bounded pending requests and prefix waiting.** Explicit queue capacity and wait deadline; cancel before dispatch; reevaluate placement when capacity/cache state changes; allow warm-prefix waiters only after authoritative residency confirms reuse.
+3. **Worker lifecycle:** authenticated registration, replacement and removal with generation-aware leases and graceful drain.
+4. **Execution planning:** incorporate decode congestion and qualify selective PD/direct-decode paths before exposing policy choices.
+5. **KV restoration:** integrate an existing store/connector for host/remote restore-versus-recompute, with explicit completion/failure semantics.
+
+These are ordered development slices, not a list of implemented features. The next product slice proceeds while real-model measurements qualify routing assumptions. Keep the detailed experimental gates below for performance claims.
+
 ## Starting point
 
 The repository owns a serving gateway, live vLLM KV-event ingestion, cache-aware placement, bounded admission, request reservations and experiment reporting. The [A100 2P1D gateway run](docs/results/gateway-2p1d-a100.md) establishes functional routing and Mooncake handoff with a tiny random model. It does not qualify realistic-model performance.
@@ -84,6 +96,6 @@ Ship one documented deployment profile, versioned configuration, compatibility c
 | 0.5 product qualification | Deployment, diagnostics and sustained tests | Clean install, fault matrix, duration/resource envelope. |
 | 1.0 stable scope | Stable API/configuration for the qualified use case | External reproduction and upgrade/rollback behavior. |
 
-Host offload, remote-cache selection, explicit KV migration/replication, cross-host RDMA scheduling, multi-model routing and HA remain later research directions. Promote one when the measured routing bottleneck justifies it. Chat support should follow a concrete client workload with verified chat-template token boundaries. Preserve existing experiments; distinguish simulated tier behavior from supported live paths.
+Host offload, remote-cache selection, explicit KV migration/replication, cross-host RDMA scheduling, multi-model routing and HA remain later research directions. Promote one when the measured routing bottleneck justifies it. Text chat now supplies a concrete multi-turn client workload with shared, natively rendered token IDs; tools, multimodal and reasoning-parser semantics remain separate capabilities. Preserve existing experiments; distinguish simulated tier behavior from supported live paths.
 
 Use the existing [experiment format](docs/benchmarking.md) and [gateway guide](docs/gateway.md). Each release contains a coherent behavior change, relevant tests, source attribution and reproducible evidence. Weekly reviews assess results and select the next bottleneck; they do not require manufactured commits or calendar-based releases.

@@ -4,7 +4,7 @@ PD Serve Lab provides a cache-aware serving gateway for disaggregated LLM infere
 
 The current development focus is **prefill routing under hot-prefix bursts**: deciding when waiting for a cached worker is cheaper than recomputing on another worker. An optional measured cost profile accounts for each worker's uncached tokens and cached context, and feeds those estimates into burst reservations. Online adaptation and demonstrated performance improvements remain targets; the current functional smoke does not establish them.
 
-**Status: alpha.** The independent gateway has a real A100 2P1D functional check and CPU failure-path tests. Its current scope is one model, one gateway process, single-rank vLLM workers and GPU-resident cache affinity. Host offload, cross-host transfer scheduling, HA, chat and production performance qualification remain open work. See [the delivery roadmap](ROADMAP.md).
+**Status: alpha.** The independent gateway has a real A100 2P1D functional check and CPU failure-path tests. Its current scope is one model, one gateway process, single-rank vLLM workers, text chat/completion clients and GPU-resident cache affinity. Host offload, cross-host transfer scheduling, HA and production performance qualification remain open work. See [the product architecture](docs/architecture.md) and [delivery roadmap](ROADMAP.md).
 
 ## Serve requests
 
@@ -17,14 +17,26 @@ pdserve serve --config examples/gateway.json
 
 The [gateway guide](docs/gateway.md) covers worker setup, the completion API, streaming, deadlines, admission, drain/resume, metrics, container deployment and the GPU smoke. The gateway runs without a vLLM installation; model workers run vLLM and Mooncake separately.
 
+To start the workers and gateway together in an existing Linux vLLM 0.27.1 / Mooncake environment:
+
+```sh
+mkdir -p runs
+bash scripts/serve_local.sh /path/to/model runs/dev 0 1 2
+python examples/chat_client.py --model /path/to/model
+```
+
+The launcher stays running and cleans up its own processes on exit. The client example requires `pip install openai`. See [text chat and local deployment](docs/chat.md) for credentials, limits, supported messages and model naming.
+
+The [Qwen2-7B A100 run](docs/results/chat-qwen2-7b-a100.md) exercised this launcher and standard-client buffered, repeated and multi-turn streamed requests on real 2P1D workers. It establishes functional integration; it does not rank routing policies or qualify production load.
+
 | Capability | Current implementation |
 | --- | --- |
-| Client API | `/v1/completions` with text or token IDs, JSON or SSE; `/v1/models`. |
+| Client API | Text `/v1/chat/completions`, `/v1/completions` with text or token IDs, JSON/SSE and optional streaming usage; `/v1/models`. |
 | P/D placement | Live worker health/load, prefill prefix affinity, independent decode choice, atomic reservations. |
 | Prefill cost | Per-worker HTTP cost collection, bounded two-dimensional interpolation, separate cost reservations, engine/age/range fallback. |
 | Lifecycle | Bounded admission, deadlines, HTTP cancellation, drain/resume, restart epochs, stale-cache fallback; completed prefill work is released separately from handoff ownership. |
 | Operations | Bearer authentication, separate admin key, readiness/liveness, stage and first-content metrics, JSON decision and terminal request logs. |
-| Delivery | Installable wheel, CLI, non-root container, [CPU and container CI](https://github.com/nbzht/pd-serve-lab/actions/workflows/ci.yml), reproducible GPU launcher. |
+| Delivery | Installable wheel, CLI, non-root container, [CPU and container CI](https://github.com/nbzht/pd-serve-lab/actions/workflows/ci.yml), persistent local 1P1D/2P1D launcher and chat client. |
 | Evaluation | Deterministic replay, vLLM result ingestion, stage traces, SLO regression reports. |
 
 Use `pdserve gateway-report gateway.log --output gateway-report.json` to summarize terminal request logs, including outcome counts and first-content measurement coverage. These observations describe the gateway's HTTP path; client TTFT/TPOT and GPU performance still require a live benchmark. See [request observations](docs/gateway.md#request-observations).

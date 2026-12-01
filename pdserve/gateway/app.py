@@ -17,7 +17,8 @@ from pydantic import ValidationError
 from starlette.requests import ClientDisconnect
 
 from .backend import Backend, BackendError, Handoff
-from .config import Completion
+from .chat import ChatResponse
+from .config import ChatCompletion, Completion
 from .pool import Overloaded, Pool, Unavailable
 from .observations import RequestMetrics, RequestTrace
 from .sse import CompletionSSE, StreamProtocolError
@@ -159,11 +160,14 @@ def create_app(config, *, transport=None):
             return error(401, "invalid API key", uuid4().hex)
         return {"object": "list", "data": [{"id": config.model, "object": "model", "owned_by": "pdserve"}]}
 
+    @app.post("/v1/chat/completions")
     @app.post("/v1/completions")
     async def completions(request: Request):
         request_id = uuid4().hex
         start = monotonic()
         trace = RequestTrace(request_id, config.model, config.policy, start=start)
+        chat = request.url.path == "/v1/chat/completions"
+        trace.api = "chat.completions" if chat else "completions"
         deadline = start + config.request_timeout_s
         if not authorized(request):
             observations.finish(trace, "401")
@@ -181,6 +185,7 @@ def create_app(config, *, transport=None):
         released = False
         outcome = "cancelled"
         body_read = asyncio.Event()
+        chat_response = None
 
         async def close():
             nonlocal released
@@ -198,23 +203,30 @@ def create_app(config, *, transport=None):
                 observations.finish(trace, outcome)
 
         async def prepare():
-            nonlocal handoff, lease
+            nonlocal handoff, lease, chat_response
             raw = bytearray()
             async for chunk in request.stream():
                 raw.extend(chunk)
                 if len(raw) > config.max_body_bytes:
                     raise ValueError("request body exceeds max_body_bytes")
             body_read.set()
-            body = Completion.model_validate_json(raw)
+            body = (ChatCompletion if chat else Completion).model_validate_json(raw)
             trace.stream = body.stream
-            if body.model != config.model or body.max_tokens > config.max_output_tokens:
+            output_tokens = body.output_tokens if chat else body.max_tokens
+            if body.model != config.model or output_tokens > config.max_output_tokens:
                 raise ValueError("model or output token limit differs from gateway configuration")
-            if isinstance(body.prompt, str):
+            if chat and config.vllm_release != "0.27.1":
+                raise Unavailable("chat rendering is supported with vLLM 0.27.1")
+            if chat or isinstance(body.prompt, str):
                 trace.mark("tokenization_start")
                 candidates = [w for w in pool.prefills if w.available(monotonic(), config.health_ttl_s)]
                 if not candidates:
                     raise Unavailable("no tokenizer worker is available")
-                tokens = await app.state.backend.tokenize(candidates[0], body.prompt)
+                if chat:
+                    tokens = await app.state.backend.tokenize_chat(
+                        candidates[0], [m.model_dump(exclude_none=True) for m in body.messages])
+                else:
+                    tokens = await app.state.backend.tokenize(candidates[0], body.prompt)
             else:
                 tokens = body.prompt
             if len(tokens) > config.max_prompt_tokens:
@@ -227,8 +239,11 @@ def create_app(config, *, transport=None):
             trace.prefill = lease.prefill.config.id
             trace.decode = lease.decode.config.id
             trace.prefill_epoch = lease.prefill.epoch
-            payload = body.model_dump(exclude_none=True)
+            payload = body.completion_payload(tokens) if chat else body.model_dump(exclude_none=True)
             payload["prompt"] = tokens
+            if chat:
+                chat_response = ChatResponse(request_id, config.model,
+                                             include_usage=bool(body.stream_options and body.stream_options.include_usage))
             handoff = Handoff(app.state.backend, lease, payload, request_id, deadline, trace)
             routes.labels(lease.prefill.config.id, lease.decode.config.id).inc()
             LOG.info(json.dumps({"request_id": request_id, "event": "route",
@@ -255,7 +270,7 @@ def create_app(config, *, transport=None):
                 except (ValueError, TypeError) as exc:
                     raise BackendError("invalid decoder JSON response") from exc
                 trace.observe_completion(decoded)
-                first = bytes(chunks)
+                first = chat_response.buffered(decoded) if chat_response else bytes(chunks)
             return body.stream, first
 
         try:
@@ -302,13 +317,15 @@ def create_app(config, *, transport=None):
                     yield first
                     outcome = "success"
                     return
+                if chat_response:
+                    yield chat_response.start()
                 chunk = first
                 while True:
                     for wire, payload, done in frames.feed(chunk):
                         if payload is not None:
                             trace.observe_completion(payload)
                         if not done:
-                            yield wire
+                            yield chat_response.convert(payload) if chat_response and payload is not None else wire
                     try:
                         chunk = await handoff.next()
                     except StopAsyncIteration:
@@ -318,7 +335,7 @@ def create_app(config, *, transport=None):
                     if payload is not None:
                         trace.observe_completion(payload)
                     if not done:
-                        yield wire
+                        yield chat_response.convert(payload) if chat_response and payload is not None else wire
                 yield b"data: [DONE]\n\n"
                 outcome = "success"
             except (httpx.HTTPError, BackendError, StreamProtocolError, TimeoutError, asyncio.TimeoutError):

@@ -29,7 +29,7 @@ curl http://127.0.0.1:8000/v1/completions \
   -d '{"model":"Qwen/Qwen2.5-0.5B-Instruct","prompt":"Explain prefix caching.","max_tokens":64,"stream":true}'
 ```
 
-`/v1/completions` accepts one text prompt or one list of token IDs. Supported sampling fields are `max_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `stop` and `ignore_eos`. `stream` selects SSE. Extra fields return 400, including client-supplied KV transfer metadata. Text is tokenized by a healthy prefiller and the same token IDs go to both selected workers. The gateway generates `X-Request-Id` and returns `X-PD-Prefill` and `X-PD-Decode` for correlation. `/v1/models` advertises the configured model. Chat completions, batching, tools, multimodal input, LoRA, cache salts and multiple choices are not supported in this release.
+`/v1/completions` accepts one text prompt or one list of token IDs. Supported sampling fields are `max_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `stop` and `ignore_eos`. `stream` selects SSE; `stream_options.include_usage` requests reported usage. Extra fields return 400, including client-supplied KV transfer metadata. Text is tokenized by a healthy prefiller and the same token IDs go to both selected workers. The gateway generates `X-Request-Id` and returns `X-PD-Prefill` and `X-PD-Decode` for correlation. `/v1/models` advertises the configured model. Text chat is available at `/v1/chat/completions`; see [the chat and persistent-deployment guide](chat.md). Batching, tools, multimodal input, LoRA, cache salts and multiple choices remain unsupported.
 
 | Result | Meaning |
 | --- | --- |
