@@ -17,6 +17,16 @@ OUTPUT=${PDSERVE_MAX_OUTPUT_TOKENS:-256}
 BUDGET=${PDSERVE_GPU_MEMORY_UTILIZATION:-0.60}
 NAME=${PDSERVE_MODEL_NAME:-$MODEL}
 START_TIMEOUT=${PDSERVE_START_TIMEOUT:-600}
+# Validate the queue configuration before starting GPU processes.
+"$PYTHON" - <<'PY'
+import os
+from pdserve.gateway.config import GatewayConfig
+fields = ('max_inflight', 'max_pending', 'max_queue_wait_ms', 'prefix_wait_ms', 'prefix_wait_min_tokens')
+limits = {field: int(os.environ['PDSERVE_' + field.upper()])
+          for field in fields if 'PDSERVE_' + field.upper() in os.environ}
+GatewayConfig.model_validate(dict(model='validation', prefills=[dict(id='p', url='http://p', bootstrap='http://b')],
+                                 decodes=[dict(id='d', url='http://d')], **limits))
+PY
 [[ "$START_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid startup timeout.' >&2; exit 2; }
 for gpu in "${gpus[@]}"; do
   [[ "$gpu" =~ ^([0-9]+|GPU-[0-9A-Fa-f-]+)$ ]] || { echo 'Invalid GPU selector.' >&2; exit 2; }
@@ -105,6 +115,10 @@ config = {'model': model, 'vllm_release': '0.27.1', 'port': base,
 for field, variable in [('api_key_env', 'PDSERVE_API_KEY'), ('admin_api_key_env', 'PDSERVE_ADMIN_KEY')]:
     if variable in os.environ:
         config[field] = variable
+for field in ('max_inflight', 'max_pending', 'max_queue_wait_ms', 'prefix_wait_ms', 'prefix_wait_min_tokens'):
+    variable = 'PDSERVE_' + field.upper()
+    if variable in os.environ:
+        config[field] = int(os.environ[variable])
 Path(out, 'gateway.json').write_text(json.dumps(config, indent=2))
 PY
 setsid "$PYTHON" -m pdserve serve --config "$OUT/gateway.json" > "$OUT/gateway.log" 2>&1 &

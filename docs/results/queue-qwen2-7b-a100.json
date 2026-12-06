@@ -1,0 +1,852 @@
+{
+  "scope": "Real-model functional queue and prefix-wait integration; not a performance comparison",
+  "model": "Qwen/Qwen2-7B-Instruct",
+  "runtime": {
+    "vllm": "0.27.1+cu129",
+    "mooncake-transfer-engine": "0.3.14"
+  },
+  "requests": [
+    {
+      "label": "overflow",
+      "status": 429,
+      "request_id": "0540fd47c7dd410984e35a1e35a86d76"
+    },
+    {
+      "label": "owner",
+      "status": 200,
+      "request_id": "ef6b34d760a9405d9541afa90f547399",
+      "usage": {
+        "prompt_tokens": 242,
+        "total_tokens": 498,
+        "completion_tokens": 256,
+        "prompt_tokens_details": {
+          "cached_tokens": 242,
+          "created_cache_tokens": null,
+          "multimodal_tokens": null
+        }
+      },
+      "finish_reason": "length"
+    },
+    {
+      "label": "queued-0",
+      "status": 200,
+      "request_id": "df9298a491d04970958e6b9d6a908909",
+      "usage": {
+        "prompt_tokens": 212,
+        "total_tokens": 340,
+        "completion_tokens": 128,
+        "prompt_tokens_details": {
+          "cached_tokens": 212,
+          "created_cache_tokens": null,
+          "multimodal_tokens": null
+        }
+      },
+      "finish_reason": "length"
+    },
+    {
+      "label": "queued-1",
+      "status": 200,
+      "request_id": "2067ee55e156418e81aef984b1b766d0",
+      "usage": {
+        "prompt_tokens": 212,
+        "total_tokens": 340,
+        "completion_tokens": 128,
+        "prompt_tokens_details": {
+          "cached_tokens": 212,
+          "created_cache_tokens": null,
+          "multimodal_tokens": null
+        }
+      },
+      "finish_reason": "length"
+    },
+    {
+      "label": "replacement",
+      "status": 200,
+      "request_id": "efd47e3a41714e498db8d966d1887523",
+      "usage": {
+        "prompt_tokens": 122,
+        "total_tokens": 250,
+        "completion_tokens": 128,
+        "prompt_tokens_details": {
+          "cached_tokens": 122,
+          "created_cache_tokens": null,
+          "multimodal_tokens": null
+        }
+      },
+      "finish_reason": "length"
+    },
+    {
+      "label": "prefix-shared",
+      "status": 200,
+      "request_id": "b1f5270bdd8c4daaa495079c46e851a2",
+      "usage": {
+        "prompt_tokens": 2307,
+        "total_tokens": 2339,
+        "completion_tokens": 32,
+        "prompt_tokens_details": {
+          "cached_tokens": 2307,
+          "created_cache_tokens": null,
+          "multimodal_tokens": null
+        }
+      },
+      "finish_reason": "length"
+    },
+    {
+      "label": "prefix-owner",
+      "status": 200,
+      "request_id": "a0376dbae0a84756a67ec8ef8a30bd6a",
+      "usage": {
+        "prompt_tokens": 2307,
+        "total_tokens": 2563,
+        "completion_tokens": 256,
+        "prompt_tokens_details": {
+          "cached_tokens": 2307,
+          "created_cache_tokens": null,
+          "multimodal_tokens": null
+        }
+      },
+      "finish_reason": "length"
+    }
+  ],
+  "saturated": {
+    "accepted": 4,
+    "handoffs": 1,
+    "pending": 3,
+    "max_inflight": 1,
+    "max_pending": 3,
+    "prefix_waiting": 0,
+    "oldest_wait_ms": 2.848
+  },
+  "after_cancel": {
+    "accepted": 3,
+    "handoffs": 1,
+    "pending": 2,
+    "max_inflight": 1,
+    "max_pending": 3,
+    "prefix_waiting": 0,
+    "oldest_wait_ms": 88.511
+  },
+  "after_burst": {
+    "accepted": 0,
+    "handoffs": 0,
+    "pending": 0,
+    "max_inflight": 1,
+    "max_pending": 3,
+    "prefix_waiting": 0,
+    "oldest_wait_ms": 0
+  },
+  "prefix_during": {
+    "accepted": 2,
+    "handoffs": 1,
+    "pending": 1,
+    "max_inflight": 4,
+    "max_pending": 8,
+    "prefix_waiting": 1,
+    "oldest_wait_ms": 10.994
+  },
+  "after_prefix": {
+    "accepted": 0,
+    "handoffs": 0,
+    "pending": 0,
+    "max_inflight": 4,
+    "max_pending": 8,
+    "prefix_waiting": 0,
+    "oldest_wait_ms": 0
+  },
+  "records": [
+    {
+      "request_id": "ef6b34d760a9405d9541afa90f547399",
+      "event": "route",
+      "decode": "d0",
+      "decision": {
+        "schema_version": 1,
+        "request_id": "ef6b34d760a9405d9541afa90f547399",
+        "policy": "kv-aware",
+        "worker_id": "p0",
+        "candidates": [
+          {
+            "worker_id": "p0",
+            "epoch": 1,
+            "seq": 0,
+            "predicted_us": 2420,
+            "queue_us": 0,
+            "prefill_us": 2420,
+            "restore_us": 0,
+            "cold_prefill_us": 2420,
+            "reused_tokens": {
+              "gpu": 0,
+              "host": 0,
+              "remote": 0
+            },
+            "static_prefill_us": 2420
+          },
+          {
+            "worker_id": "p1",
+            "epoch": 1,
+            "seq": 0,
+            "predicted_us": 2420,
+            "queue_us": 0,
+            "prefill_us": 2420,
+            "restore_us": 0,
+            "cold_prefill_us": 2420,
+            "reused_tokens": {
+              "gpu": 0,
+              "host": 0,
+              "remote": 0
+            },
+            "static_prefill_us": 2420
+          }
+        ],
+        "excluded": {},
+        "cost_model": "static",
+        "cost_fallback": {
+          "p0": "not_configured",
+          "p1": "not_configured"
+        },
+        "cost_profile_id": null
+      }
+    },
+    {
+      "schema_version": 1,
+      "event": "request_end",
+      "request_id": "0540fd47c7dd410984e35a1e35a86d76",
+      "model": "qwen2-7b-instruct",
+      "policy": "kv-aware",
+      "api": "completions",
+      "stream": null,
+      "outcome": "429",
+      "prefill": null,
+      "decode": null,
+      "prefill_epoch": null,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "elapsed_s": 4.746997728943825e-05,
+      "first_content_s": null,
+      "offsets_us": {
+        "terminal": 47
+      },
+      "durations_s": {}
+    },
+    {
+      "schema_version": 1,
+      "event": "request_end",
+      "request_id": "bf9a06bff12c49e7a3a8dc5161446696",
+      "model": "qwen2-7b-instruct",
+      "policy": "kv-aware",
+      "api": "completions",
+      "stream": false,
+      "outcome": "cancelled",
+      "prefill": null,
+      "decode": null,
+      "prefill_epoch": null,
+      "prompt_tokens": 212,
+      "completion_tokens": null,
+      "elapsed_s": 0.09959945199079812,
+      "first_content_s": null,
+      "offsets_us": {
+        "admitted": 33,
+        "tokenization_start": 734,
+        "prompt_ready": 19041,
+        "queue_start": 19126,
+        "queue_end": 99410,
+        "terminal": 99599
+      },
+      "durations_s": {
+        "tokenization": 0.01830628584139049,
+        "queue": 0.08028367813676596
+      }
+    },
+    {
+      "schema_version": 1,
+      "event": "request_end",
+      "request_id": "ef6b34d760a9405d9541afa90f547399",
+      "model": "qwen2-7b-instruct",
+      "policy": "kv-aware",
+      "api": "completions",
+      "stream": false,
+      "outcome": "success",
+      "prefill": "p0",
+      "decode": "d0",
+      "prefill_epoch": 1,
+      "prompt_tokens": 242,
+      "completion_tokens": 256,
+      "elapsed_s": 4.302464380161837,
+      "first_content_s": null,
+      "offsets_us": {
+        "admitted": 107,
+        "tokenization_start": 372,
+        "prompt_ready": 8565,
+        "routing_start": 8703,
+        "routed": 9009,
+        "prefill_dispatch": 9317,
+        "decode_dispatch": 9853,
+        "prefill_response": 72300,
+        "decode_headers": 4300680,
+        "decode_first_byte": 4300936,
+        "decode_eof": 4301442,
+        "response_complete": 4302365,
+        "terminal": 4302464
+      },
+      "durations_s": {
+        "tokenization": 0.008192853070795536,
+        "routing": 0.0003060221206396818,
+        "prefill_http": 0.0629835338331759,
+        "decode_headers": 4.290827082935721,
+        "decode_body": 0.0007623480632901192
+      }
+    },
+    {
+      "request_id": "df9298a491d04970958e6b9d6a908909",
+      "event": "route",
+      "decode": "d0",
+      "decision": {
+        "schema_version": 1,
+        "request_id": "df9298a491d04970958e6b9d6a908909",
+        "policy": "kv-aware",
+        "worker_id": "p0",
+        "candidates": [
+          {
+            "worker_id": "p0",
+            "epoch": 1,
+            "seq": 0,
+            "predicted_us": 2120,
+            "queue_us": 0,
+            "prefill_us": 2120,
+            "restore_us": 0,
+            "cold_prefill_us": 2120,
+            "reused_tokens": {
+              "gpu": 0,
+              "host": 0,
+              "remote": 0
+            },
+            "static_prefill_us": 2120
+          },
+          {
+            "worker_id": "p1",
+            "epoch": 1,
+            "seq": 0,
+            "predicted_us": 2120,
+            "queue_us": 0,
+            "prefill_us": 2120,
+            "restore_us": 0,
+            "cold_prefill_us": 2120,
+            "reused_tokens": {
+              "gpu": 0,
+              "host": 0,
+              "remote": 0
+            },
+            "static_prefill_us": 2120
+          }
+        ],
+        "excluded": {},
+        "cost_model": "static",
+        "cost_fallback": {
+          "p0": "not_configured",
+          "p1": "not_configured"
+        },
+        "cost_profile_id": null,
+        "queue_wait_ms": 4256.991,
+        "prefix_wait": "not_waited"
+      }
+    },
+    {
+      "schema_version": 1,
+      "event": "request_end",
+      "request_id": "df9298a491d04970958e6b9d6a908909",
+      "model": "qwen2-7b-instruct",
+      "policy": "kv-aware",
+      "api": "completions",
+      "stream": false,
+      "outcome": "success",
+      "prefill": "p0",
+      "decode": "d0",
+      "prefill_epoch": 1,
+      "prompt_tokens": 212,
+      "completion_tokens": 128,
+      "elapsed_s": 6.411779647925869,
+      "first_content_s": null,
+      "offsets_us": {
+        "admitted": 74,
+        "tokenization_start": 249,
+        "prompt_ready": 18685,
+        "queue_start": 18821,
+        "routing_start": 4275359,
+        "queue_end": 4275689,
+        "routed": 4275699,
+        "prefill_dispatch": 4276002,
+        "decode_dispatch": 4276689,
+        "prefill_response": 4321711,
+        "decode_headers": 6410341,
+        "decode_first_byte": 6410517,
+        "decode_eof": 6410907,
+        "response_complete": 6411693,
+        "terminal": 6411780
+      },
+      "durations_s": {
+        "tokenization": 0.018435870995745063,
+        "routing": 0.00033981516025960445,
+        "queue": 4.256868764990941,
+        "prefill_http": 0.045708668883889914,
+        "decode_headers": 2.1336528309620917,
+        "decode_body": 0.0005652140825986862
+      }
+    },
+    {
+      "request_id": "2067ee55e156418e81aef984b1b766d0",
+      "event": "route",
+      "decode": "d0",
+      "decision": {
+        "schema_version": 1,
+        "request_id": "2067ee55e156418e81aef984b1b766d0",
+        "policy": "kv-aware",
+        "worker_id": "p0",
+        "candidates": [
+          {
+            "worker_id": "p0",
+            "epoch": 1,
+            "seq": 0,
+            "predicted_us": 40,
+            "queue_us": 0,
+            "prefill_us": 40,
+            "restore_us": 0,
+            "cold_prefill_us": 2120,
+            "reused_tokens": {
+              "gpu": 208,
+              "host": 0,
+              "remote": 0
+            },
+            "static_prefill_us": 40
+          },
+          {
+            "worker_id": "p1",
+            "epoch": 1,
+            "seq": 0,
+            "predicted_us": 2120,
+            "queue_us": 0,
+            "prefill_us": 2120,
+            "restore_us": 0,
+            "cold_prefill_us": 2120,
+            "reused_tokens": {
+              "gpu": 0,
+              "host": 0,
+              "remote": 0
+            },
+            "static_prefill_us": 2120
+          }
+        ],
+        "excluded": {},
+        "cost_model": "static",
+        "cost_fallback": {
+          "p0": "not_configured",
+          "p1": "not_configured"
+        },
+        "cost_profile_id": null,
+        "queue_wait_ms": 6392.871,
+        "prefix_wait": "not_waited"
+      }
+    },
+    {
+      "schema_version": 1,
+      "event": "request_end",
+      "request_id": "2067ee55e156418e81aef984b1b766d0",
+      "model": "qwen2-7b-instruct",
+      "policy": "kv-aware",
+      "api": "completions",
+      "stream": false,
+      "outcome": "success",
+      "prefill": "p0",
+      "decode": "d0",
+      "prefill_epoch": 1,
+      "prompt_tokens": 212,
+      "completion_tokens": 128,
+      "elapsed_s": 8.56219726614654,
+      "first_content_s": null,
+      "offsets_us": {
+        "admitted": 39,
+        "tokenization_start": 734,
+        "prompt_ready": 18428,
+        "queue_start": 18519,
+        "routing_start": 6410964,
+        "queue_end": 6411312,
+        "routed": 6411320,
+        "prefill_dispatch": 6411581,
+        "decode_dispatch": 6412142,
+        "prefill_response": 6470542,
+        "decode_headers": 8560840,
+        "decode_first_byte": 8561014,
+        "decode_eof": 8561370,
+        "response_complete": 8562120,
+        "terminal": 8562197
+      },
+      "durations_s": {
+        "tokenization": 0.01769414311274886,
+        "routing": 0.000356046948581934,
+        "queue": 6.392793470993638,
+        "prefill_http": 0.058961503906175494,
+        "decode_headers": 2.148697840049863,
+        "decode_body": 0.0005308790132403374
+      }
+    },
+    {
+      "request_id": "efd47e3a41714e498db8d966d1887523",
+      "event": "route",
+      "decode": "d0",
+      "decision": {
+        "schema_version": 1,
+        "request_id": "efd47e3a41714e498db8d966d1887523",
+        "policy": "kv-aware",
+        "worker_id": "p0",
+        "candidates": [
+          {
+            "worker_id": "p0",
+            "epoch": 1,
+            "seq": 0,
+            "predicted_us": 1220,
+            "queue_us": 0,
+            "prefill_us": 1220,
+            "restore_us": 0,
+            "cold_prefill_us": 1220,
+            "reused_tokens": {
+              "gpu": 0,
+              "host": 0,
+              "remote": 0
+            },
+            "static_prefill_us": 1220
+          },
+          {
+            "worker_id": "p1",
+            "epoch": 1,
+            "seq": 0,
+            "predicted_us": 1220,
+            "queue_us": 0,
+            "prefill_us": 1220,
+            "restore_us": 0,
+            "cold_prefill_us": 1220,
+            "reused_tokens": {
+              "gpu": 0,
+              "host": 0,
+              "remote": 0
+            },
+            "static_prefill_us": 1220
+          }
+        ],
+        "excluded": {},
+        "cost_model": "static",
+        "cost_fallback": {
+          "p0": "not_configured",
+          "p1": "not_configured"
+        },
+        "cost_profile_id": null,
+        "queue_wait_ms": 8451.033,
+        "prefix_wait": "not_waited"
+      }
+    },
+    {
+      "schema_version": 1,
+      "event": "request_end",
+      "request_id": "efd47e3a41714e498db8d966d1887523",
+      "model": "qwen2-7b-instruct",
+      "policy": "kv-aware",
+      "api": "completions",
+      "stream": false,
+      "outcome": "success",
+      "prefill": "p0",
+      "decode": "d0",
+      "prefill_epoch": 1,
+      "prompt_tokens": 122,
+      "completion_tokens": 128,
+      "elapsed_s": 10.574767515994608,
+      "first_content_s": null,
+      "offsets_us": {
+        "admitted": 41,
+        "tokenization_start": 166,
+        "prompt_ready": 3961,
+        "queue_start": 4023,
+        "routing_start": 8454754,
+        "queue_end": 8455004,
+        "routed": 8455011,
+        "prefill_dispatch": 8455209,
+        "decode_dispatch": 8455738,
+        "prefill_response": 8498611,
+        "decode_headers": 10573431,
+        "decode_first_byte": 10573604,
+        "decode_eof": 10573985,
+        "response_complete": 10574692,
+        "terminal": 10574768
+      },
+      "durations_s": {
+        "tokenization": 0.003794717835262418,
+        "routing": 0.0002572881057858467,
+        "queue": 8.450981877977028,
+        "prefill_http": 0.0434015158098191,
+        "decode_headers": 2.1176929029170424,
+        "decode_body": 0.000553762074559927
+      }
+    },
+    {
+      "request_id": "a0376dbae0a84756a67ec8ef8a30bd6a",
+      "event": "route",
+      "decode": "d0",
+      "decision": {
+        "schema_version": 1,
+        "request_id": "a0376dbae0a84756a67ec8ef8a30bd6a",
+        "policy": "kv-aware",
+        "worker_id": "p0",
+        "candidates": [
+          {
+            "worker_id": "p0",
+            "epoch": 1,
+            "seq": 0,
+            "predicted_us": 23070,
+            "queue_us": 0,
+            "prefill_us": 23070,
+            "restore_us": 0,
+            "cold_prefill_us": 23070,
+            "reused_tokens": {
+              "gpu": 0,
+              "host": 0,
+              "remote": 0
+            },
+            "static_prefill_us": 23070
+          },
+          {
+            "worker_id": "p1",
+            "epoch": 1,
+            "seq": 0,
+            "predicted_us": 23070,
+            "queue_us": 0,
+            "prefill_us": 23070,
+            "restore_us": 0,
+            "cold_prefill_us": 23070,
+            "reused_tokens": {
+              "gpu": 0,
+              "host": 0,
+              "remote": 0
+            },
+            "static_prefill_us": 23070
+          }
+        ],
+        "excluded": {},
+        "cost_model": "static",
+        "cost_fallback": {
+          "p0": "not_configured",
+          "p1": "not_configured"
+        },
+        "cost_profile_id": null
+      }
+    },
+    {
+      "request_id": "b1f5270bdd8c4daaa495079c46e851a2",
+      "event": "route",
+      "decode": "d0",
+      "decision": {
+        "schema_version": 1,
+        "request_id": "b1f5270bdd8c4daaa495079c46e851a2",
+        "policy": "kv-aware",
+        "worker_id": "p0",
+        "candidates": [
+          {
+            "worker_id": "p0",
+            "epoch": 1,
+            "seq": 0,
+            "predicted_us": 30,
+            "queue_us": 0,
+            "prefill_us": 30,
+            "restore_us": 0,
+            "cold_prefill_us": 23070,
+            "reused_tokens": {
+              "gpu": 2304,
+              "host": 0,
+              "remote": 0
+            },
+            "static_prefill_us": 30
+          },
+          {
+            "worker_id": "p1",
+            "epoch": 1,
+            "seq": 0,
+            "predicted_us": 23070,
+            "queue_us": 0,
+            "prefill_us": 23070,
+            "restore_us": 0,
+            "cold_prefill_us": 23070,
+            "reused_tokens": {
+              "gpu": 0,
+              "host": 0,
+              "remote": 0
+            },
+            "static_prefill_us": 23070
+          }
+        ],
+        "excluded": {},
+        "cost_model": "static",
+        "cost_fallback": {
+          "p0": "not_configured",
+          "p1": "not_configured"
+        },
+        "cost_profile_id": null,
+        "queue_wait_ms": 241.661,
+        "prefix_wait": "cache_observed"
+      }
+    },
+    {
+      "schema_version": 1,
+      "event": "request_end",
+      "request_id": "b1f5270bdd8c4daaa495079c46e851a2",
+      "model": "qwen2-7b-instruct",
+      "policy": "kv-aware",
+      "api": "completions",
+      "stream": false,
+      "outcome": "success",
+      "prefill": "p0",
+      "decode": "d0",
+      "prefill_epoch": 1,
+      "prompt_tokens": 2307,
+      "completion_tokens": 32,
+      "elapsed_s": 0.9678816271480173,
+      "first_content_s": null,
+      "offsets_us": {
+        "admitted": 32,
+        "prompt_ready": 241,
+        "queue_start": 566,
+        "routing_start": 240495,
+        "queue_end": 241915,
+        "routed": 241926,
+        "prefill_dispatch": 242345,
+        "decode_dispatch": 243270,
+        "prefill_response": 301644,
+        "decode_headers": 966377,
+        "decode_first_byte": 966567,
+        "decode_eof": 966918,
+        "response_complete": 967786,
+        "terminal": 967882
+      },
+      "durations_s": {
+        "routing": 0.0014311890117824078,
+        "queue": 0.24134897091425955,
+        "prefill_http": 0.059299635933712125,
+        "decode_headers": 0.7231073300354183,
+        "decode_body": 0.0005403859540820122
+      }
+    },
+    {
+      "schema_version": 1,
+      "event": "request_end",
+      "request_id": "a0376dbae0a84756a67ec8ef8a30bd6a",
+      "model": "qwen2-7b-instruct",
+      "policy": "kv-aware",
+      "api": "completions",
+      "stream": false,
+      "outcome": "success",
+      "prefill": "p0",
+      "decode": "d0",
+      "prefill_epoch": 1,
+      "prompt_tokens": 2307,
+      "completion_tokens": 256,
+      "elapsed_s": 4.507992475060746,
+      "first_content_s": null,
+      "offsets_us": {
+        "admitted": 61,
+        "prompt_ready": 357,
+        "routing_start": 696,
+        "routed": 1117,
+        "prefill_dispatch": 1347,
+        "decode_dispatch": 1815,
+        "prefill_response": 193504,
+        "decode_headers": 4504730,
+        "decode_first_byte": 4506704,
+        "decode_eof": 4507072,
+        "response_complete": 4507899,
+        "terminal": 4507992
+      },
+      "durations_s": {
+        "routing": 0.0004215110093355179,
+        "prefill_http": 0.19215713487938046,
+        "decode_headers": 4.502915209857747,
+        "decode_body": 0.0023414981551468372
+      }
+    }
+  ],
+  "source_manifest": {
+    "pdserve/__init__.py": "0c2b236fd18043409d811c79cd1d4ebbcf32a00fa9496e539701c5e727db4b9d",
+    "pdserve/__main__.py": "90556e40d18f624b0b92762302877b3f18c23872acba6ecf9c92b43bbb5a4132",
+    "pdserve/events.py": "ce00788e8bfdd7d2cbce42dc7a8ed53e53a9a59a5b7f3c484cd23e3020d26f2d",
+    "pdserve/experiment.py": "8be5296bbf1d9b331672a6e35c03e11e7bd21e62f4ef03904a5f6ad23ead20e4",
+    "pdserve/gateway/__init__.py": "4eafff072ba35b44ac35201160f287ef3a28043848bcb02f4abfb6d76f6c487e",
+    "pdserve/gateway/app.py": "a5951ce12b51f5472e2d8167564dfefbcc8b2118242e035de2695515f1d88bcf",
+    "pdserve/gateway/backend.py": "1cef4a8809098a8c93be3021a76847b4d6b8fd5c0fdf7ab598864f10361d2d92",
+    "pdserve/gateway/chat.py": "8ab38a8a2a83d1927e8ef32fdcd1b7cc98b5ce3f4c7b653b69c4c346ec5e92c0",
+    "pdserve/gateway/config.py": "66eb7bd9c6159a729bc8e6760ad4518f5abee9f4a209f74828cae70f14c90935",
+    "pdserve/gateway/cost.py": "1b7a140d58d25d123367e8d3e3963efa64ace9b01267677da208e34ed763f872",
+    "pdserve/gateway/observations.py": "3a1ee63eae9b20cf4c1a4d05095fe99f57d8d7810289bba8700efb1f83221416",
+    "pdserve/gateway/pool.py": "c27e36c29479b17ada242b07532f73adb5f51fb3dcc5a90ed6241166502b4a8a",
+    "pdserve/gateway/profile.py": "bf9c2a641b5011fce131ba940a4b4239cc44e46b83c08b03c85990832810df61",
+    "pdserve/gateway/scheduler.py": "5b63baa970185f715504826d1383828e9fd1840a1b4d81d831d1d4f05044b0bd",
+    "pdserve/gateway/sse.py": "9cbea0f35d43537136a44abd601c51e0ebd4fabc0f5acb2cc235937033be7ce8",
+    "pdserve/gateway_probe.py": "d9ab24eda23df168b1448ca8ee09fd448afcfb54b7c05d1eefbf078f024b1deb",
+    "pdserve/gateway_report.py": "98592a071f45d3d74e67d3fc9d06ee4e6d298f2d30ac6921210f154ae1d24c5c",
+    "pdserve/metrics.py": "def71cc893c6c8bd7c1889cade7362df1648cd69bb4aeb292a5f24dd332b8b39",
+    "pdserve/model.py": "1c889b672e3912efd316b6b162db5e201944d7c7555f1050e246e9709cad2001",
+    "pdserve/mooncake_routing.py": "f0ae0dd213521b3fc13ccf1ca3408bbfb5312558686d82f25add8a9b393cbf42",
+    "pdserve/mooncake_smoke.py": "5a52b95e827f6d2ea923b3841afb4060e6f432c82c1086a7e32345852b257afb",
+    "pdserve/placement.py": "90a903aed2b6b034a81ecb22e3f140f2bd466f51d91757f02261fbe3b231cb97",
+    "pdserve/simulator.py": "f85e5e50ed25188825260d1e2ea522f518eefb2cde8e3640f4aa203f3de5cf1e",
+    "pdserve/vllm.py": "16eddbfe17e039357f22b6b74c3b8d7255156a8d72477e605175c1620be5e47d",
+    "pdserve/vllm_kv.py": "c55192f09a51e3f40f9d799b303885cd72b290b5331e47b39b8a4164ec3cf02a",
+    "scripts/gateway_smoke.sh": "c06f90c3dbbd26cfc264a49549f5e3660609f880c006ba2ebbea5f8682ab642d",
+    "scripts/mooncake_1p1d.sh": "21dbfe7be3fa89ba7a1c11f118dff8ceb8db75b3ebeda54ac486ff716df40299",
+    "scripts/mooncake_smoke.sh": "ca99d145bf65dd5118789e3a77e54c5f122089424b3c78d33b1ef18aa8817ddc",
+    "scripts/serve_local.sh": "a785f479296e9d68fe500d8276a546711fd504561e5815535f1764f2256f5e70"
+  },
+  "configuration": {
+    "max_inflight": 4,
+    "max_pending": 8,
+    "max_queue_wait_ms": 10000,
+    "prefix_wait_ms": 2000,
+    "prefix_wait_min_tokens": 256,
+    "poll_interval_s": 0.1
+  },
+  "date": "2026-12-06",
+  "hardware": {
+    "topology": "2P1D on three NVIDIA A100-SXM4-80GB GPUs on one host",
+    "gpu_rows": [
+      "name, driver_version, memory.total [MiB], memory.used [MiB]",
+      "NVIDIA A100-SXM4-80GB, 580.178.04, 81920 MiB, 0 MiB",
+      "NVIDIA A100-SXM4-80GB, 580.178.04, 81920 MiB, 0 MiB",
+      "NVIDIA A100-SXM4-80GB, 580.178.04, 81920 MiB, 0 MiB"
+    ]
+  },
+  "image": {
+    "name": "vllm/vllm-openai:v0.27.1-cu129-ubuntu2404",
+    "local_id": "sha256:dd2af5422132220f83fedb6d8b1134413e5ca70964d57b0da51f4fca54e4c12a"
+  },
+  "burst_configuration": {
+    "max_inflight": 1,
+    "max_pending": 3,
+    "max_queue_wait_ms": 20000,
+    "prefix_wait_ms": 0,
+    "poll_interval_s": 1.0
+  },
+  "cleanup": {
+    "owned_container_removed": true,
+    "selected_gpu_memory_mib_before": [
+      0,
+      0,
+      0
+    ],
+    "selected_gpu_memory_mib_after": [
+      0,
+      0,
+      0
+    ],
+    "preexisting_other_gpu_process_unchanged": true,
+    "worker_shutdown_warning": "Python resource_tracker reported a semaphore object per worker."
+  },
+  "limitations": [
+    "Six successful requests, one capacity rejection and one pre-dispatch cancellation; not a load qualification.",
+    "Inventory overlap is not a directly sampled prefiller cache-hit counter.",
+    "Decoder cached_tokens describes received/reused KV, not independent proof of prefill savings.",
+    "Locally cached Qwen2-7B checkpoint; immutable model revision was not independently requalified in this run.",
+    "All times are process-local monotonic durations. Host wall clocks were not synchronized."
+  ]
+}

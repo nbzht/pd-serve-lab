@@ -9,6 +9,7 @@ from prometheus_client import Counter, Histogram
 STAGES = {
     "tokenization": ("tokenization_start", "prompt_ready"),
     "routing": ("routing_start", "routed"),
+    "queue": ("queue_start", "queue_end"),
     "prefill_http": ("prefill_dispatch", "prefill_response"),
     "decode_headers": ("decode_dispatch", "decode_headers"),
     "decode_body": ("decode_headers", "decode_eof"),

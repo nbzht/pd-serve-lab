@@ -37,19 +37,20 @@ curl http://127.0.0.1:8000/v1/completions \
 | 200 SSE followed by `[DONE]` | The decoder stream and prefiller both completed. |
 | 400 | Invalid input, unsupported field, wrong model or configured token/body limit. |
 | 401 | Missing or incorrect bearer key. |
-| 429 | Gateway or selected role has exhausted admission capacity. |
+| 429 | Admission/queue capacity is exhausted or the queue wait budget expired. |
 | 503 | No fresh, healthy, undrained P/D pair is available. |
 | 502 / 504 | Backend failure / deadline before response headers. |
 | SSE `error` without `[DONE]` | Failure after streaming headers. HTTP status can no longer change. |
 
-`request_timeout_s` covers upload, tokenization, both handoff requests and streaming. The response writer has an additional bounded 100 ms to flush a terminal SSE error; a stalled downstream connection is closed when this window expires. Input bodies have a byte limit; non-streaming backend responses are limited to 16 MiB and incomplete SSE frames to 1 MiB. Requests exceeding capacity fail immediately. There is no unbounded admission queue or automatic inference retry. A retry following an ambiguous handoff could duplicate work, so the caller decides when to retry.
+`request_timeout_s` covers upload, tokenization, queueing, both handoff requests and streaming. The response writer has an additional bounded 100 ms to flush a terminal SSE error; a stalled downstream connection is closed when this window expires. Input bodies have a byte limit; non-streaming backend responses are limited to 16 MiB and incomplete SSE frames to 1 MiB. By default, requests exceeding capacity fail immediately. Enable `max_pending` and `max_queue_wait_ms` for bounded waiting, with optional `prefix_wait_ms` for shared-prefix bursts; see [request scheduling](scheduling.md) for ownership, fairness and configuration. There is no automatic inference retry. A retry following an ambiguous handoff could duplicate work, so the caller decides when to retry.
 
 ## Routing and ownership
 
 ```mermaid
 flowchart LR
     C[Completion client] --> A[Admission and tokenization]
-    A --> R[Placement and atomic reservation]
+    A --> Q[Bounded pending / prefix wait]
+    Q --> R[Fresh placement and atomic reservation]
     H[Health, load, bootstrap epoch] --> R
     K[Contiguous KV event replay] --> R
     R --> P[Selected prefill worker]
@@ -94,7 +95,7 @@ All offsets are measured from handler entry on the gateway's monotonic clock. Ma
 | Observation | Meaning and limitation |
 | --- | --- |
 | `pdserve_stream_first_content_seconds{outcome}` / `first_content_s` | Time to the first complete SSE event with nonempty `choices[].text`, before forwarding it. Comments, empty text, usage and `[DONE]` do not count. This is gateway-observed first-content latency, not client-observed TTFT or an exact token timestamp. |
-| `pdserve_stage_seconds{stage,outcome}` / `durations_s` | Available paired intervals: `tokenization`, `routing`, `prefill_http`, `decode_headers`, `decode_body`. HTTP durations include backend queueing and transport; they do not isolate GPU compute or KV transfer. Decode-body duration may include downstream backpressure. |
+| `pdserve_stage_seconds{stage,outcome}` / `durations_s` | Available paired intervals: `tokenization`, `queue`, `routing`, `prefill_http`, `decode_headers`, `decode_body`. HTTP durations include backend queueing and transport; they do not isolate GPU compute or KV transfer. Decode-body duration may include downstream backpressure. |
 | `completion_tokens` | The decoder's reported usage, if present; otherwise null. SSE records may contain several tokens, so chunk count is never used as a token count. |
 | `pdserve_request_seconds` / `elapsed_s` | Handler-to-cleanup duration, including rejection. The histogram mixes outcomes; use outcome counts and the report's separated distributions when comparing runs. |
 

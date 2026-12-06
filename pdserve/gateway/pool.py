@@ -1,9 +1,11 @@
 """Single-event-loop ownership of worker observations and request reservations."""
 
+import asyncio
 from dataclasses import dataclass, field
 import hashlib
 import pickle
 from time import monotonic, time
+from typing import Callable
 
 from ..placement import PlacementRouter
 from ..vllm_kv import block_id
@@ -66,6 +68,10 @@ class Lease:
     profile_work_us: int | None = None
     released: bool = False
     prefill_finished: bool = False
+    prefix: tuple[str, ...] = ()
+    epoch: int = 0
+    on_change: Callable | None = field(default=None, repr=False)
+    on_release: Callable | None = field(default=None, repr=False)
 
     def finish_prefill(self):
         """Release estimated compute work, retaining ownership of the handoff."""
@@ -76,6 +82,8 @@ class Lease:
             else:
                 self.prefill.profile_reserved_us -= self.profile_work_us
             self.prefill_finished = True
+            if self.on_change:
+                self.on_change()
 
     def release(self):
         if not self.released:
@@ -83,6 +91,8 @@ class Lease:
             self.prefill.inflight -= 1
             self.decode.inflight -= 1
             self.released = True
+            if self.on_release:
+                self.on_release()
 
 
 class Pool:
@@ -92,6 +102,8 @@ class Pool:
         self.decodes = [Worker(w) for w in config.decodes]
         self.active = 0
         self.closing = False
+        self.leases = {}
+        self.changed = asyncio.Event()
         self.cost_model = PrefillCostModel.load(config.cost_profile, config) if config.cost_profile else None
 
     def ready(self):
@@ -103,15 +115,29 @@ class Pool:
     def enter(self):
         if not self.ready():
             raise Unavailable("the worker pool is unavailable")
-        if self.active >= self.config.max_inflight:
+        if self.active >= self.config.max_inflight + self.config.max_pending:
             raise Overloaded("gateway request capacity reached")
         self.active += 1
+
+    def notify(self):
+        # A waiter takes the current event before checking state. Replacing it
+        # avoids lost wakeups without making every waiter clear a shared flag.
+        previous, self.changed = self.changed, asyncio.Event()
+        previous.set()
+
+    def leave(self):
+        self.active -= 1
+        self.notify()
 
     def reserve(self, request_id, tokens):
         cfg = self.config
         now = monotonic()
         if not self.ready():
             raise Unavailable("the worker pool is unavailable")
+        if len(self.leases) >= cfg.max_inflight:
+            raise Overloaded("gateway handoff capacity reached")
+        if request_id in self.leases:
+            raise ValueError("request already owns a handoff")
         decodes = [w for w in self.decodes if w.available(now, cfg.health_ttl_s)
                    and w.load < w.config.max_inflight]
         router = PlacementRouter(1, cfg.policy)
@@ -173,4 +199,12 @@ class Pool:
         else:
             p.profile_reserved_us += profile_work
         d.inflight += 1
-        return Lease(p, d, work, decision, p.engine_id, profile_work_us=profile_work)
+        def release():
+            del self.leases[request_id]
+            self.notify()
+
+        lease = Lease(p, d, work, decision, p.engine_id, profile_work_us=profile_work,
+                      prefix=tuple(keys), epoch=p.epoch, on_change=self.notify, on_release=release)
+        self.leases[request_id] = lease
+        self.notify()
+        return lease

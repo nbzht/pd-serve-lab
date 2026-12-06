@@ -29,11 +29,14 @@ The launcher stays running and cleans up its own processes on exit. The client e
 
 The [Qwen2-7B A100 run](docs/results/chat-qwen2-7b-a100.md) exercised this launcher and standard-client buffered, repeated and multi-turn streamed requests on real 2P1D workers. It establishes functional integration; it does not rank routing policies or qualify production load.
 
+The [bounded-scheduling A100 run](docs/results/queue-qwen2-7b-a100.md) exercised queue saturation, cancellation, replacement requests and shared-prefix waiting on the same real-model stack. See [queue configuration and the burst client](docs/scheduling.md) to try it.
+
 | Capability | Current implementation |
 | --- | --- |
 | Client API | Text `/v1/chat/completions`, `/v1/completions` with text or token IDs, JSON/SSE and optional streaming usage; `/v1/models`. |
 | P/D placement | Live worker health/load, prefill prefix affinity, independent decode choice, atomic reservations. |
 | Prefill cost | Per-worker HTTP cost collection, bounded two-dimensional interpolation, separate cost reservations, engine/age/range fallback. |
+| Request scheduling | Opt-in bounded queue, FIFO with bounded prefix holds, cancellation before dispatch, current-state rerouting and authenticated queue status. See [scheduling](docs/scheduling.md). |
 | Lifecycle | Bounded admission, deadlines, HTTP cancellation, drain/resume, restart epochs, stale-cache fallback; completed prefill work is released separately from handoff ownership. |
 | Operations | Bearer authentication, separate admin key, readiness/liveness, stage and first-content metrics, JSON decision and terminal request logs. |
 | Delivery | Installable wheel, CLI, non-root container, [CPU and container CI](https://github.com/nbzht/pd-serve-lab/actions/workflows/ci.yml), persistent local 1P1D/2P1D launcher and chat client. |

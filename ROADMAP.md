@@ -9,8 +9,8 @@ Success means lower client-observed tail time to first token (TTFT), useful thro
 The [architecture and delivery plan](docs/architecture.md) adds a product track alongside performance qualification. The gateway must support a complete application and operator workflow; measurements alone are not a release.
 
 1. **Application entry — implemented:** text Chat Completions, one native rendering step, common P/D token IDs, JSON/SSE response adaptation, an interactive client and a persistent local 1P1D/2P1D launcher.
-2. **Next: bounded pending requests and prefix waiting.** Explicit queue capacity and wait deadline; cancel before dispatch; reevaluate placement when capacity/cache state changes; allow warm-prefix waiters only after authoritative residency confirms reuse.
-3. **Worker lifecycle:** authenticated registration, replacement and removal with generation-aware leases and graceful drain.
+2. **Bounded pending requests and prefix waiting — implemented:** explicit queue capacity and wait deadline; cancel before dispatch; reevaluate placement when capacity/cache state changes; allow warm-prefix waiters only after authoritative residency confirms reuse. See [configuration and semantics](docs/scheduling.md).
+3. **Next: worker lifecycle:** authenticated registration, replacement and removal with generation-aware leases and graceful drain.
 4. **Execution planning:** incorporate decode congestion and qualify selective PD/direct-decode paths before exposing policy choices.
 5. **KV restoration:** integrate an existing store/connector for host/remote restore-versus-recompute, with explicit completion/failure semantics.
 

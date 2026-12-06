@@ -30,7 +30,7 @@ flowchart LR
 | Module | Current responsibility | Next change belongs here |
 | --- | --- | --- |
 | `gateway/config.py`, `gateway/chat.py` | Strict request schemas and text-chat response formatting. | Explicit client capability additions; preserve compatibility rather than accepting unsupported fields. |
-| `gateway/app.py` | HTTP admission, request deadlines and response ownership. | Bounded pending queue with cancellation before dispatch. |
+| `gateway/app.py`, `gateway/scheduler.py` | HTTP admission, bounded pending/prefix waiting, deadlines and response ownership. | Scheduling policy improvements justified by real offered-load behavior. |
 | `gateway/backend.py` | vLLM tokenization, health/KV observation and Mooncake handoff. | Capability probes and upstream abort/state contracts. |
 | `gateway/pool.py` | Eligible worker set, placement and work/capacity reservations. | Dispatch-time reevaluation and generation-aware worker registry. |
 | `gateway/cost.py`, `placement.py` | Empirical service costs and cache/load ranking. | Prediction improvements justified by observed routing failures. |
@@ -44,12 +44,12 @@ This is the current code boundary, not a claim that all future interfaces alread
 | Order | User-visible result | Concrete design and completion condition |
 | --- | --- | --- |
 | 1. Application entry | Start a local pool and use a normal chat client, including multi-turn streaming. | Text Chat Completions, native template tokenization, shared P/D tokens, usage/finish frames, persistent launcher and runnable client. Implemented in this change; deployment evidence is recorded separately. |
-| 2. Bounded admission and prefix waiting | A brief burst can wait within an explicit budget instead of immediately failing or duplicating every cold prefill. | Add opt-in `max_pending` and `max_queue_wait_ms`, cancellation-safe queue ownership and dispatch-time rerouting. Prefix waiters may reuse a warming request only after authoritative KV events confirm availability. If its owner fails or the wait budget expires, reevaluate without pretending those blocks exist. Bound memory, account for queue time, and prevent starvation. |
+| 2. Bounded admission and prefix waiting | A brief burst can wait within an explicit budget instead of immediately failing or duplicating every cold prefill. | Implemented: opt-in `max_pending`, `max_queue_wait_ms`, bounded `prefix_wait_ms`, cancellation-safe queue ownership and dispatch-time rerouting. Prefix waiters gain reuse credit only from authoritative KV inventory. Owner loss or prefix-budget expiry restores ordinary FIFO placement. See [scheduling](scheduling.md). |
 | 3. Worker pool lifecycle | Add capacity, drain a worker and replace it without restarting the gateway or losing existing requests. | Authenticated registration/removal, compatibility checks and generation identifiers. Remove from eligibility immediately on drain; retain the old worker object until all leases close. Persist desired topology separately from observed readiness. |
 | 4. Routing decisions beyond a fixed pair | Account for decode congestion and decide whether a request should use separated prefill at all. | Introduce a request plan only when multiple real execution paths exist. Qualify decode cache identity, capacity and connector behavior before direct-decode bypass. Compare complete client latency rather than prefill cost alone. |
 | 5. Restore-versus-recompute | Recover a reusable prefix from an external tier when cheaper than recomputing it. | Reuse an upstream store/connector. Track cache scope, freshness, transfer capacity and restore completion. Recovery must distinguish pre-dispatch fallback from ambiguous post-dispatch work. Only then add host/remote candidates to live routing. |
 
-Items 2–5 are planned behavior, not supported APIs. The next implementation slice is item 2; real-model workloads inform its thresholds while development continues. A milestone is a usable capability with error handling and documentation. Validation accompanies it; a growing test count is not a product milestone.
+Items 1–2 are implemented; items 3–5 remain planned behavior. The next implementation slice is worker registration/replacement with generation-owned leases. Real-model workloads inform scheduling thresholds while development continues. A milestone is a usable capability with error handling and documentation. Validation accompanies it; a growing test count is not a product milestone.
 
 ## Development discipline
 

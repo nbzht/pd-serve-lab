@@ -21,6 +21,7 @@ from .chat import ChatResponse
 from .config import ChatCompletion, Completion
 from .pool import Overloaded, Pool, Unavailable
 from .observations import RequestMetrics, RequestTrace
+from .scheduler import Scheduler
 from .sse import CompletionSSE, StreamProtocolError
 
 
@@ -63,10 +64,13 @@ class OwnedResponse(StreamingResponse):
 
 def create_app(config, *, transport=None):
     pool = Pool(config)
+    scheduler = Scheduler(pool)
     registry = CollectorRegistry()
     observations = RequestMetrics(registry, LOG)
     routes = Counter("pdserve_routes_total", "Admitted worker pairs", ["prefill", "decode"], registry=registry)
     active = Gauge("pdserve_inflight", "Requests admitted by this gateway", registry=registry)
+    pending = Gauge("pdserve_pending", "Tokenized requests waiting without a worker lease", registry=registry)
+    handoffs = Gauge("pdserve_handoffs", "Owned P/D handoffs", registry=registry)
     health = Gauge("pdserve_worker_ready", "Fresh serving health by worker", ["worker"], registry=registry)
     cache = Gauge("pdserve_worker_cache_ready", "Usable KV inventory by worker", ["worker"], registry=registry)
     work = Gauge("pdserve_prefill_reserved_seconds", "Pending estimated prefill work, excluding completed prefill",
@@ -82,6 +86,7 @@ def create_app(config, *, transport=None):
     async def collect(worker, prefill):
         while True:
             await app.state.backend.poll(worker, prefill)
+            pool.notify()
             await asyncio.sleep(config.poll_interval_s)
 
     @asynccontextmanager
@@ -97,12 +102,14 @@ def create_app(config, *, transport=None):
                 yield
             finally:
                 pool.closing = True
+                pool.notify()
                 for job in jobs:
                     job.cancel()
                 await asyncio.gather(*jobs, return_exceptions=True)
 
     app = FastAPI(title="PD Serve Lab", version="0.1.0", lifespan=lifespan)
     app.state.pool = pool
+    app.state.scheduler = scheduler
     app.state.registry = registry
 
     @app.get("/healthz")
@@ -115,6 +122,8 @@ def create_app(config, *, transport=None):
 
     @app.get("/metrics")
     async def metrics():
+        pending.set(len(scheduler.pending))
+        handoffs.set(len(pool.leases))
         for worker in pool.prefills + pool.decodes:
             available = worker.available(monotonic(), config.health_ttl_s)
             health.labels(worker.config.id).set(available)
@@ -130,6 +139,12 @@ def create_app(config, *, transport=None):
     def admin_authorized(request):
         return admin_key is not None and secrets.compare_digest(
             request.headers.get("authorization", ""), "Bearer " + admin_key)
+
+    @app.get("/admin/scheduler")
+    async def scheduling(request: Request):
+        if not admin_authorized(request):
+            return error(401 if admin_key else 404, "admin API unavailable or unauthorized", uuid4().hex)
+        return scheduler.snapshot()
 
     @app.get("/admin/workers")
     async def workers(request: Request):
@@ -152,6 +167,7 @@ def create_app(config, *, transport=None):
         if worker is None or action not in ("drain", "resume"):
             return error(404, "unknown worker or action", uuid4().hex)
         worker.draining = action == "drain"
+        pool.notify()
         return {"id": worker_id, "draining": worker.draining, "inflight": worker.inflight}
 
     @app.get("/v1/models")
@@ -198,7 +214,7 @@ def create_app(config, *, transport=None):
             finally:
                 if lease is not None:
                     lease.release()
-                pool.active -= 1
+                pool.leave()
                 active.dec()
                 observations.finish(trace, outcome)
 
@@ -233,8 +249,7 @@ def create_app(config, *, transport=None):
                 raise ValueError("prompt exceeds max_prompt_tokens")
             trace.prompt_tokens = len(tokens)
             trace.mark("prompt_ready")
-            trace.mark("routing_start")
-            lease = pool.reserve(request_id, tokens)
+            lease = await scheduler.acquire(request_id, tokens, deadline, trace)
             trace.mark("routed")
             trace.prefill = lease.prefill.config.id
             trace.decode = lease.decode.config.id

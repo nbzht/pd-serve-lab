@@ -46,6 +46,10 @@ class GatewayConfig(StrictModel):
     hash_seed: str = "0"
     topic: str = "pd-kv"
     max_inflight: PositiveInt = 64
+    max_pending: int = Field(default=0, ge=0)
+    max_queue_wait_ms: int = Field(default=0, ge=0)
+    prefix_wait_ms: int = Field(default=0, ge=0)
+    prefix_wait_min_tokens: PositiveInt = 256
     max_body_bytes: PositiveInt = 1_048_576
     max_prompt_tokens: PositiveInt = 32768
     max_output_tokens: PositiveInt = 4096
@@ -79,6 +83,10 @@ class GatewayConfig(StrictModel):
             raise ValueError("each prefiller requires a Mooncake bootstrap origin")
         if self.health_ttl_s <= self.poll_interval_s:
             raise ValueError("health_ttl_s must exceed poll_interval_s")
+        if bool(self.max_pending) != bool(self.max_queue_wait_ms):
+            raise ValueError("max_pending and max_queue_wait_ms must both be enabled or disabled")
+        if self.prefix_wait_ms and (self.prefix_wait_ms >= self.max_queue_wait_ms or self.policy != "kv-aware"):
+            raise ValueError("prefix_wait_ms requires kv-aware routing and a longer queue wait budget")
         return self
 
     @classmethod
