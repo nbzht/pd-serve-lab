@@ -22,6 +22,7 @@ from .config import ChatCompletion, Completion
 from .pool import Overloaded, Pool, Unavailable
 from .observations import RequestMetrics, RequestTrace
 from .scheduler import Scheduler
+from .registry import TopologyError, WorkerRegistry
 from .sse import CompletionSSE, StreamProtocolError
 
 
@@ -83,12 +84,6 @@ def create_app(config, *, transport=None):
     if api_key == "" or backend_key == "" or admin_key == "":
         raise ValueError("configured API key environment variable is empty")
 
-    async def collect(worker, prefill):
-        while True:
-            await app.state.backend.poll(worker, prefill)
-            pool.notify()
-            await asyncio.sleep(config.poll_interval_s)
-
     @asynccontextmanager
     async def lifespan(app):
         headers = {"Authorization": f"Bearer {backend_key}"} if backend_key else {}
@@ -96,16 +91,15 @@ def create_app(config, *, transport=None):
                                      limits=httpx.Limits(max_connections=config.max_inflight * 3 + 32),
                                      trust_env=False) as client:
             app.state.backend = Backend(config, client)
-            jobs = [asyncio.create_task(collect(w, prefill))
-                    for workers, prefill in ((pool.prefills, True), (pool.decodes, False)) for w in workers]
+            workers = WorkerRegistry(pool, app.state.backend)
+            app.state.workers = workers
+            workers.start()
             try:
                 yield
             finally:
                 pool.closing = True
                 pool.notify()
-                for job in jobs:
-                    job.cancel()
-                await asyncio.gather(*jobs, return_exceptions=True)
+                await workers.stop()
 
     app = FastAPI(title="PD Serve Lab", version="0.1.0", lifespan=lifespan)
     app.state.pool = pool
@@ -124,6 +118,8 @@ def create_app(config, *, transport=None):
     async def metrics():
         pending.set(len(scheduler.pending))
         handoffs.set(len(pool.leases))
+        for gauge in (health, cache, work, profile_work):
+            gauge.clear()
         for worker in pool.prefills + pool.decodes:
             available = worker.available(monotonic(), config.health_ttl_s)
             health.labels(worker.config.id).set(available)
@@ -150,7 +146,12 @@ def create_app(config, *, transport=None):
     async def workers(request: Request):
         if not admin_authorized(request):
             return error(401 if admin_key else 404, "admin API unavailable or unauthorized", uuid4().hex)
-        return {"workers": [{"id": w.config.id, "ready": w.available(monotonic(), config.health_ttl_s),
+        return {"revision": app.state.workers.revision,
+                "retired": [{"id": w.config.id, "generation": w.generation,
+                             "inflight": w.inflight, "tokenizing": w.tokenizing} for w in pool.retired.values()],
+                "workers": [{"id": w.config.id, "generation": w.generation, "tokenizing": w.tokenizing,
+                             "role": "prefill" if w in pool.prefills else "decode",
+                             "ready": w.available(monotonic(), config.health_ttl_s),
                              "draining": w.draining, "inflight": w.inflight,
                              "observed_requests": w.observed_requests, "cache_ready": w.cache_ready,
                              "reserved_prefill_us": w.reserved_us,
@@ -159,6 +160,15 @@ def create_app(config, *, transport=None):
                              "cached_blocks": len(w.blocks), "epoch": w.epoch, "last_error": w.error}
                             for w in pool.prefills + pool.decodes]}
 
+    @app.post("/admin/topology/reconcile")
+    async def reconcile(request: Request):
+        if not admin_authorized(request):
+            return error(401 if admin_key else 404, "admin API unavailable or unauthorized", uuid4().hex)
+        try:
+            return await app.state.workers.reconcile()
+        except TopologyError as exc:
+            return error(exc.status, str(exc), uuid4().hex)
+
     @app.post("/admin/workers/{worker_id}/{action}")
     async def drain(worker_id: str, action: str, request: Request):
         if not admin_authorized(request):
@@ -166,9 +176,13 @@ def create_app(config, *, transport=None):
         worker = next((w for w in pool.prefills + pool.decodes if w.config.id == worker_id), None)
         if worker is None or action not in ("drain", "resume"):
             return error(404, "unknown worker or action", uuid4().hex)
+        expected = request.query_params.get("generation")
+        if expected is not None and expected != worker.generation:
+            return error(409, "worker generation changed", uuid4().hex)
         worker.draining = action == "drain"
         pool.notify()
-        return {"id": worker_id, "draining": worker.draining, "inflight": worker.inflight}
+        return {"id": worker_id, "generation": worker.generation, "draining": worker.draining,
+                "inflight": worker.inflight, "tokenizing": worker.tokenizing}
 
     @app.get("/v1/models")
     async def models(request: Request):
@@ -238,11 +252,17 @@ def create_app(config, *, transport=None):
                 candidates = [w for w in pool.prefills if w.available(monotonic(), config.health_ttl_s)]
                 if not candidates:
                     raise Unavailable("no tokenizer worker is available")
-                if chat:
-                    tokens = await app.state.backend.tokenize_chat(
-                        candidates[0], [m.model_dump(exclude_none=True) for m in body.messages])
-                else:
-                    tokens = await app.state.backend.tokenize(candidates[0], body.prompt)
+                tokenizer = candidates[0]
+                tokenizer.tokenizing += 1
+                try:
+                    if chat:
+                        tokens = await app.state.backend.tokenize_chat(
+                            tokenizer, [m.model_dump(exclude_none=True) for m in body.messages])
+                    else:
+                        tokens = await app.state.backend.tokenize(tokenizer, body.prompt)
+                finally:
+                    tokenizer.tokenizing -= 1
+                    pool.notify()
             else:
                 tokens = body.prompt
             if len(tokens) > config.max_prompt_tokens:
@@ -262,7 +282,9 @@ def create_app(config, *, transport=None):
             handoff = Handoff(app.state.backend, lease, payload, request_id, deadline, trace)
             routes.labels(lease.prefill.config.id, lease.decode.config.id).inc()
             LOG.info(json.dumps({"request_id": request_id, "event": "route",
-                                 "decode": lease.decode.config.id, "decision": lease.decision}))
+                                 "decode": lease.decode.config.id, "decision": lease.decision,
+                                 "prefill_generation": lease.prefill.generation,
+                                 "decode_generation": lease.decode.generation}))
             first = await handoff.start()
             if not body.stream:
                 chunks = bytearray(first)
@@ -368,6 +390,8 @@ def create_app(config, *, transport=None):
         return OwnedResponse(stream(), close, deadline, completed, failed,
                              media_type="text/event-stream" if streaming else "application/json",
                              headers={"X-Request-Id": request_id, "X-PD-Prefill": lease.prefill.config.id,
-                                      "X-PD-Decode": lease.decode.config.id})
+                                      "X-PD-Decode": lease.decode.config.id,
+                                      "X-PD-Prefill-Generation": lease.prefill.generation,
+                                      "X-PD-Decode-Generation": lease.decode.generation})
 
     return app

@@ -17,6 +17,10 @@ OUTPUT=${PDSERVE_MAX_OUTPUT_TOKENS:-256}
 BUDGET=${PDSERVE_GPU_MEMORY_UTILIZATION:-0.60}
 NAME=${PDSERVE_MODEL_NAME:-$MODEL}
 START_TIMEOUT=${PDSERVE_START_TIMEOUT:-600}
+if [[ ${PDSERVE_DYNAMIC_WORKERS:-0} == 1 && -z ${PDSERVE_ADMIN_KEY:-} ]]; then
+  echo 'Set PDSERVE_ADMIN_KEY to manage dynamic workers.' >&2
+  exit 2
+fi
 # Validate the queue configuration before starting GPU processes.
 "$PYTHON" - <<'PY'
 import os
@@ -119,6 +123,10 @@ for field in ('max_inflight', 'max_pending', 'max_queue_wait_ms', 'prefix_wait_m
     variable = 'PDSERVE_' + field.upper()
     if variable in os.environ:
         config[field] = int(os.environ[variable])
+if os.environ.get('PDSERVE_DYNAMIC_WORKERS') == '1':
+    topology = {role: config.pop(role) for role in ('prefills', 'decodes')}
+    Path(out, 'workers.json').write_text(json.dumps(topology, indent=2))
+    config['topology_file'] = 'workers.json'
 Path(out, 'gateway.json').write_text(json.dumps(config, indent=2))
 PY
 setsid "$PYTHON" -m pdserve serve --config "$OUT/gateway.json" > "$OUT/gateway.log" 2>&1 &

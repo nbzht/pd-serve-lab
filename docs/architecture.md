@@ -23,7 +23,7 @@ flowchart LR
 
 1. **Application access.** Normalize requests before routing. For text chat, call the worker's native chat tokenizer once and send exactly the resulting IDs to P and D. Keep JSON/SSE formatting outside placement. Do not turn tool calls, multimodal input or reasoning-parser semantics into plain text silently.
 2. **Request scheduling.** Use coherent cache/load observations to select a worker pair, reserve capacity atomically, and own the handoff through failure or completion. Pending work and connector ownership are different quantities. Future waiting must be bounded by both queue capacity and the request deadline.
-3. **Worker lifecycle.** Make a local pool easy to run and stop, and make failures visible. Future registration/removal must retain old worker generations while requests still own them. A new process at an old address does not inherit the previous process's cache state.
+3. **Worker lifecycle.** A desired topology file controls membership. The registry probes candidates while the current pool serves traffic and retains withdrawn generations until their last request releases them.
 
 ## Implementation boundaries
 
@@ -32,7 +32,7 @@ flowchart LR
 | `gateway/config.py`, `gateway/chat.py` | Strict request schemas and text-chat response formatting. | Explicit client capability additions; preserve compatibility rather than accepting unsupported fields. |
 | `gateway/app.py`, `gateway/scheduler.py` | HTTP admission, bounded pending/prefix waiting, deadlines and response ownership. | Scheduling policy improvements justified by real offered-load behavior. |
 | `gateway/backend.py` | vLLM tokenization, health/KV observation and Mooncake handoff. | Capability probes and upstream abort/state contracts. |
-| `gateway/pool.py` | Eligible worker set, placement and work/capacity reservations. | Dispatch-time reevaluation and generation-aware worker registry. |
+| `gateway/pool.py`, `gateway/registry.py` | Eligible generations, online membership, placement and reservations. | Decode congestion estimates and eligibility for additional execution paths. |
 | `gateway/cost.py`, `placement.py` | Empirical service costs and cache/load ranking. | Prediction improvements justified by observed routing failures. |
 | `vllm_kv.py` | Authoritative ordered cache updates. | Recovery/snapshot adapter and explicit freshness for additional tiers. |
 | `scripts/serve_local.sh` | Persistent local pool startup, readiness, supervision and owned-process cleanup. | Deployment configuration and upgrades; not a distributed orchestrator. |
@@ -45,11 +45,11 @@ This is the current code boundary, not a claim that all future interfaces alread
 | --- | --- | --- |
 | 1. Application entry | Start a local pool and use a normal chat client, including multi-turn streaming. | Text Chat Completions, native template tokenization, shared P/D tokens, usage/finish frames, persistent launcher and runnable client. Implemented in this change; deployment evidence is recorded separately. |
 | 2. Bounded admission and prefix waiting | A brief burst can wait within an explicit budget instead of immediately failing or duplicating every cold prefill. | Implemented: opt-in `max_pending`, `max_queue_wait_ms`, bounded `prefix_wait_ms`, cancellation-safe queue ownership and dispatch-time rerouting. Prefix waiters gain reuse credit only from authoritative KV inventory. Owner loss or prefix-budget expiry restores ordinary FIFO placement. See [scheduling](scheduling.md). |
-| 3. Worker pool lifecycle | Add capacity, drain a worker and replace it without restarting the gateway or losing existing requests. | Authenticated registration/removal, compatibility checks and generation identifiers. Remove from eligibility immediately on drain; retain the old worker object until all leases close. Persist desired topology separately from observed readiness. |
+| 3. Worker pool lifecycle | Add capacity, drain a worker and replace it without restarting the gateway. | Implemented. An authenticated apply validates candidate workers, swaps membership atomically and retains each withdrawn generation until its P/D leases and tokenizer calls finish. Desired membership lives in a separate file. [Worker lifecycle](worker-lifecycle.md) |
 | 4. Routing decisions beyond a fixed pair | Account for decode congestion and decide whether a request should use separated prefill at all. | Introduce a request plan only when multiple real execution paths exist. Qualify decode cache identity, capacity and connector behavior before direct-decode bypass. Compare complete client latency rather than prefill cost alone. |
 | 5. Restore-versus-recompute | Recover a reusable prefix from an external tier when cheaper than recomputing it. | Reuse an upstream store/connector. Track cache scope, freshness, transfer capacity and restore completion. Recovery must distinguish pre-dispatch fallback from ambiguous post-dispatch work. Only then add host/remote candidates to live routing. |
 
-Items 1–2 are implemented; items 3–5 remain planned behavior. The next implementation slice is worker registration/replacement with generation-owned leases. Real-model workloads inform scheduling thresholds while development continues. A milestone is a usable capability with error handling and documentation. Validation accompanies it; a growing test count is not a product milestone.
+Items 1–3 are implemented. The next delivery concerns execution planning under decode congestion. Start with a real supported execution path, its eligibility contract and comparison workload. External KV restore follows qualification of the connector and cache scope.
 
 ## Development discipline
 

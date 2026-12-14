@@ -38,6 +38,7 @@ The [bounded-scheduling A100 run](docs/results/queue-qwen2-7b-a100.md) exercised
 | Prefill cost | Per-worker HTTP cost collection, bounded two-dimensional interpolation, separate cost reservations, engine/age/range fallback. |
 | Request scheduling | Opt-in bounded queue, FIFO with bounded prefix holds, cancellation before dispatch, current-state rerouting and authenticated queue status. See [scheduling](docs/scheduling.md). |
 | Lifecycle | Bounded admission, deadlines, HTTP cancellation, drain/resume, restart epochs, stale-cache fallback; completed prefill work is released separately from handoff ownership. |
+| Online membership | Register, replace or withdraw workers from a desired topology file. Active requests keep their original worker generations during cutover. [Rollout guide](docs/worker-lifecycle.md) |
 | Operations | Bearer authentication, separate admin key, readiness/liveness, stage and first-content metrics, JSON decision and terminal request logs. |
 | Delivery | Installable wheel, CLI, non-root container, [CPU and container CI](https://github.com/nbzht/pd-serve-lab/actions/workflows/ci.yml), persistent local 1P1D/2P1D launcher and chat client. |
 | Evaluation | Deterministic replay, vLLM result ingestion, stage traces, SLO regression reports. |

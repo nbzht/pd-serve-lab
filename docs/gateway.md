@@ -1,6 +1,6 @@
 # Serving gateway
 
-The gateway is an independently installed ASGI service. It owns request admission, live worker observations, cache-aware prefill placement, decode placement, and the Mooncake HTTP handoff. Workers own model execution and KV memory. The first supported deployment is one gateway process with a static single-model pool, one data-parallel rank per worker, and GPU-resident KV blocks.
+The gateway is an independently installed ASGI service. It owns request admission, live worker observations, cache-aware prefill placement, decode placement, and the Mooncake HTTP handoff. Workers own model execution and KV memory. The supported deployment uses one gateway process, one model, one data-parallel rank per worker and GPU-resident KV blocks. Configure workers inline or manage online membership with a [desired topology file](worker-lifecycle.md).
 
 ## Install and configure
 
@@ -82,7 +82,7 @@ curl -X POST http://127.0.0.1:8000/admin/workers/p0/drain -H "Authorization: Bea
 curl -X POST http://127.0.0.1:8000/admin/workers/p0/resume -H "Authorization: Bearer $PDSERVE_ADMIN_KEY"
 ```
 
-Draining stops new reservations on that worker and preserves existing requests. Wait for its `inflight` count to become zero before stopping it. Drain state is process-local and resets on restart. `/healthz` reports the process is alive; `/readyz` returns 503 when either role has no available worker. Readiness is independent of temporary request saturation.
+Draining stops new tokenization calls and handoffs on that worker. Wait for both `inflight` and `tokenizing` to reach zero before proceeding with backend shutdown. Drain state is process-local and resets on restart. `/healthz` reports the process is alive. `/readyz` returns 503 when either role has no available worker. Readiness is independent of temporary request saturation.
 
 `/metrics` exposes completion-request outcomes (including authentication, validation and capacity rejection), route counts by worker pair, in-flight requests, request duration, worker readiness and cache-inventory readiness. Metrics and health endpoints are unauthenticated for private monitoring; restrict their network reachability.
 
@@ -115,7 +115,7 @@ After installing the package, run `python scripts/gateway_observations_smoke.py 
 
 ## Shutdown
 
-Uvicorn runs one process with a 15-second graceful shutdown window. Longer requests are cancelled when this window ends. Configuration changes require a restart. Reserve counts are process-local: use one gateway per exclusive worker pool in this release. Multiple replicas against the same pool need shared admission and ownership, which is planned separately.
+Uvicorn runs one process with a 15-second graceful shutdown window. Longer requests are cancelled when this window ends. Membership in `topology_file` can be applied online. Other gateway settings take effect at restart. Reserve counts are process-local. Use one gateway per exclusive worker pool in this release.
 
 ## Container
 

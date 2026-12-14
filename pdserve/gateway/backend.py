@@ -20,7 +20,6 @@ class Backend:
     def __init__(self, config, client):
         self.config = config
         self.client = client
-        self.feeds = {}
 
     async def get(self, url):
         response = await self.client.get(url, timeout=self.config.poll_timeout_s)
@@ -58,7 +57,7 @@ class Backend:
                     worker.epoch += 1
                     worker.blocks = set()
                     worker.cache_ready = False
-                    self.feeds.pop(worker.config.id, None)
+                    worker.feed = None
                 worker.engine_id = engine
             worker.observed_requests = sum(values.values())
             worker.healthy_at = monotonic()
@@ -76,13 +75,13 @@ class Backend:
     async def poll_cache(self, worker):
         cfg = self.config
         name = worker.config.id
-        if name not in self.feeds:
-            self.feeds[name] = VllmKvFeed(
+        if worker.feed is None:
+            worker.feed = VllmKvFeed(
                 PlacementRouter(10_000_000),
                 ReplayClient(worker.config.kv_replay, cfg.topic, cfg.poll_timeout_s),
                 worker_id=name, namespace=cfg.model, block_tokens=cfg.block_tokens, epoch=worker.epoch,
             )
-        feed = self.feeds[name]
+        feed = worker.feed
         try:
             await asyncio.to_thread(feed.sync, at_us=int(monotonic() * 1_000_000), queue_us=0)
             worker.blocks = feed.cached
@@ -91,7 +90,7 @@ class Backend:
             worker.blocks = set()
             worker.cache_ready = False
             worker.error = type(exc).__name__
-            self.feeds.pop(name, None)
+            worker.feed = None
 
     async def tokenize(self, worker, prompt):
         return await self._tokenize(worker, {"model": self.config.model, "prompt": prompt,

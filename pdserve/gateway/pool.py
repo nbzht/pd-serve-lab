@@ -6,6 +6,7 @@ import hashlib
 import pickle
 from time import monotonic, time
 from typing import Callable
+from uuid import uuid4
 
 from ..placement import PlacementRouter
 from ..vllm_kv import block_id
@@ -33,7 +34,7 @@ def prefix_keys(tokens, size, seed):
     return keys
 
 
-@dataclass
+@dataclass(eq=False)
 class Worker:
     config: WorkerConfig
     healthy_at: float = float("-inf")
@@ -49,6 +50,13 @@ class Worker:
     profile_reserved_us: int = 0
     unprofiled_pending: int = 0
     error: str | None = None
+    generation: str = field(default_factory=lambda: uuid4().hex)
+    tokenizing: int = 0
+    feed: object | None = field(default=None, repr=False)
+
+    @property
+    def owned(self):
+        return self.inflight + self.tokenizing
 
     def available(self, now, ttl):
         return self.healthy and not self.draining and now - self.healthy_at <= ttl
@@ -103,6 +111,7 @@ class Pool:
         self.active = 0
         self.closing = False
         self.leases = {}
+        self.retired = {}
         self.changed = asyncio.Event()
         self.cost_model = PrefillCostModel.load(config.cost_profile, config) if config.cost_profile else None
 
@@ -120,6 +129,8 @@ class Pool:
         self.active += 1
 
     def notify(self):
+        for generation in [g for g, w in self.retired.items() if not w.owned]:
+            del self.retired[generation]
         # A waiter takes the current event before checking state. Replacing it
         # avoids lost wakeups without making every waiter clear a shared flag.
         previous, self.changed = self.changed, asyncio.Event()

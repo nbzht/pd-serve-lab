@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
+import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
@@ -34,8 +35,48 @@ class WorkerConfig(StrictModel):
             raise ValueError("expected an HTTP origin without credentials, query or path")
         return value.rstrip("/")
 
+    def endpoints(self):
+        addresses = {str(httpx.URL(self.url))}
+        if self.bootstrap:
+            addresses.add(str(httpx.URL(self.bootstrap)))
+        if self.kv_replay:
+            addresses.add(self.kv_replay)
+        return addresses
 
-class GatewayConfig(StrictModel):
+
+class WorkerTopology(StrictModel):
+    prefills: list[WorkerConfig]
+    decodes: list[WorkerConfig]
+
+    @model_validator(mode="after")
+    def worker_contract(self):
+        workers = self.prefills + self.decodes
+        if len({w.id for w in workers}) != len(workers) or len({w.url for w in workers}) != len(workers):
+            raise ValueError("worker IDs and HTTP origins must be unique")
+        if any(w.bootstrap is None for w in self.prefills):
+            raise ValueError("each prefiller requires a Mooncake bootstrap origin")
+        return self
+
+    @classmethod
+    def read(cls, path):
+        with Path(path).open("rb") as source:
+            raw = source.read(1048577)
+        if len(raw) > 1048576:
+            raise ValueError("worker topology exceeds 1 MiB")
+        topology = cls.model_validate(json.loads(raw))
+        claimed = set()
+        for worker in topology.prefills + topology.decodes:
+            try:
+                addresses = worker.endpoints()
+            except httpx.InvalidURL as exc:
+                raise ValueError(f"invalid endpoint for worker {worker.id}") from exc
+            if addresses & claimed:
+                raise ValueError(f"worker {worker.id} shares an endpoint with another worker")
+            claimed.update(addresses)
+        return topology
+
+
+class GatewayConfig(WorkerTopology):
     schema_version: Literal[1] = 1
     model: str = Field(min_length=1)
     vllm_release: Literal["0.27.1", "0.34.0"] = "0.27.1"
@@ -64,8 +105,7 @@ class GatewayConfig(StrictModel):
     api_key_env: str | None = None
     backend_api_key_env: str | None = None
     admin_api_key_env: str | None = None
-    prefills: list[WorkerConfig] = Field(min_length=1)
-    decodes: list[WorkerConfig] = Field(min_length=1)
+    topology_file: str | None = None
 
     @field_validator("request_timeout_s", "poll_interval_s", "poll_timeout_s", "health_ttl_s")
     @classmethod
@@ -76,11 +116,8 @@ class GatewayConfig(StrictModel):
 
     @model_validator(mode="after")
     def topology(self):
-        workers = self.prefills + self.decodes
-        if len({w.id for w in workers}) != len(workers) or len({w.url for w in workers}) != len(workers):
-            raise ValueError("worker IDs and HTTP origins must be unique")
-        if any(w.bootstrap is None for w in self.prefills):
-            raise ValueError("each prefiller requires a Mooncake bootstrap origin")
+        if self.topology_file is None and not (self.prefills and self.decodes):
+            raise ValueError("static configurations require at least one prefill and decode worker")
         if self.health_ttl_s <= self.poll_interval_s:
             raise ValueError("health_ttl_s must exceed poll_interval_s")
         if bool(self.max_pending) != bool(self.max_queue_wait_ms):
@@ -92,7 +129,15 @@ class GatewayConfig(StrictModel):
     @classmethod
     def load(cls, path):
         path = Path(path)
-        config = cls.model_validate(json.loads(path.read_text(encoding="utf-8-sig")))
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+        if isinstance(raw, dict) and raw.get("topology_file") is not None:
+            if "prefills" in raw or "decodes" in raw:
+                raise ValueError("configure inline workers or topology_file")
+            if not isinstance(raw["topology_file"], str) or not raw["topology_file"]:
+                raise ValueError("topology_file must be a nonempty path")
+            raw["topology_file"] = str((path.resolve().parent / raw["topology_file"]).resolve())
+            raw.update(WorkerTopology.read(raw["topology_file"]).model_dump())
+        config = cls.model_validate(raw)
         if config.cost_profile is not None:
             config.cost_profile = str((path.resolve().parent / config.cost_profile).resolve())
         return config
