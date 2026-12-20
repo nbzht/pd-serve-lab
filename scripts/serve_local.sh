@@ -25,7 +25,7 @@ fi
 "$PYTHON" - <<'PY'
 import os
 from pdserve.gateway.config import GatewayConfig
-fields = ('max_inflight', 'max_pending', 'max_queue_wait_ms', 'prefix_wait_ms', 'prefix_wait_min_tokens')
+fields = ('max_inflight', 'max_pending', 'max_queue_wait_ms', 'prefix_wait_ms', 'prefix_wait_min_tokens', 'max_decode_waiting')
 limits = {field: int(os.environ['PDSERVE_' + field.upper()])
           for field in fields if 'PDSERVE_' + field.upper() in os.environ}
 GatewayConfig.model_validate(dict(model='validation', prefills=[dict(id='p', url='http://p', bootstrap='http://b')],
@@ -119,7 +119,7 @@ config = {'model': model, 'vllm_release': '0.27.1', 'port': base,
 for field, variable in [('api_key_env', 'PDSERVE_API_KEY'), ('admin_api_key_env', 'PDSERVE_ADMIN_KEY')]:
     if variable in os.environ:
         config[field] = variable
-for field in ('max_inflight', 'max_pending', 'max_queue_wait_ms', 'prefix_wait_ms', 'prefix_wait_min_tokens'):
+for field in ('max_inflight', 'max_pending', 'max_queue_wait_ms', 'prefix_wait_ms', 'prefix_wait_min_tokens', 'max_decode_waiting'):
     variable = 'PDSERVE_' + field.upper()
     if variable in os.environ:
         config[field] = int(os.environ[variable])

@@ -60,6 +60,8 @@ class Backend:
                     worker.feed = None
                 worker.engine_id = engine
             worker.observed_requests = sum(values.values())
+            worker.observed_running = values["vllm:num_requests_running"]
+            worker.observed_waiting = values["vllm:num_requests_waiting"]
             worker.healthy_at = monotonic()
             worker.healthy = True
             worker.error = None

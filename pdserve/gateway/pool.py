@@ -41,6 +41,8 @@ class Worker:
     healthy: bool = False
     draining: bool = False
     observed_requests: int = 0
+    observed_running: int = 0
+    observed_waiting: int = 0
     engine_id: str | None = None
     epoch: int = 0
     cache_ready: bool = False
@@ -150,7 +152,8 @@ class Pool:
         if request_id in self.leases:
             raise ValueError("request already owns a handoff")
         decodes = [w for w in self.decodes if w.available(now, cfg.health_ttl_s)
-                   and w.load < w.config.max_inflight]
+                   and w.load < w.config.max_inflight
+                   and (cfg.max_decode_waiting is None or w.observed_waiting < cfg.max_decode_waiting)]
         router = PlacementRouter(1, cfg.policy)
         keys = prefix_keys(tokens, cfg.block_tokens, cfg.hash_seed)
         for w in self.prefills:
@@ -199,7 +202,13 @@ class Pool:
         decision["candidates"].sort(key=lambda c: (c["predicted_us"], c["worker_id"]))
         decision["worker_id"] = decision["candidates"][0]["worker_id"]
         p = next(w for w in self.prefills if w.config.id == decision["worker_id"])
-        d = min(decodes, key=lambda w: (w.load, w.config.id))
+        if cfg.max_decode_waiting is None:
+            d = min(decodes, key=lambda w: (w.load, w.config.id))
+        else:
+            d = min(decodes, key=lambda w: (w.observed_waiting, w.load / w.config.max_inflight, w.config.id))
+        decision["decode_plan"] = {"worker_id": d.config.id, "running": d.observed_running,
+                                   "waiting": d.observed_waiting, "reserved": d.inflight,
+                                   "generation": d.generation}
         work = decision["candidates"][0]["static_prefill_us"]
         prediction = estimates[p.config.id]
         profile_work = prediction["prefill_us"] if prediction is not None else None

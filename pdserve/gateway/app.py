@@ -154,6 +154,7 @@ def create_app(config, *, transport=None):
                              "ready": w.available(monotonic(), config.health_ttl_s),
                              "draining": w.draining, "inflight": w.inflight,
                              "observed_requests": w.observed_requests, "cache_ready": w.cache_ready,
+                             "observed_running": w.observed_running, "observed_waiting": w.observed_waiting,
                              "reserved_prefill_us": w.reserved_us,
                              "profile_reserved_prefill_us": w.profile_reserved_us,
                              "unprofiled_pending": w.unprofiled_pending,
