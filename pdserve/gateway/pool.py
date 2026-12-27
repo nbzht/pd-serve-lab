@@ -50,6 +50,7 @@ class Worker:
     inflight: int = 0
     reserved_us: int = 0
     profile_reserved_us: int = 0
+    local_reserved_us: int = 0
     unprofiled_pending: int = 0
     error: str | None = None
     generation: str = field(default_factory=lambda: uuid4().hex)
@@ -70,7 +71,7 @@ class Worker:
 
 @dataclass
 class Lease:
-    prefill: Worker
+    prefill: Worker | None
     decode: Worker
     work_us: int
     decision: dict
@@ -86,11 +87,15 @@ class Lease:
     def finish_prefill(self):
         """Release estimated compute work, retaining ownership of the handoff."""
         if not self.prefill_finished:
-            self.prefill.reserved_us -= self.work_us
-            if self.profile_work_us is None:
-                self.prefill.unprofiled_pending -= 1
+            if self.prefill is None:
+                # Local execution has no separate prefill HTTP completion.
+                self.decode.local_reserved_us -= self.work_us
             else:
-                self.prefill.profile_reserved_us -= self.profile_work_us
+                self.prefill.reserved_us -= self.work_us
+                if self.profile_work_us is None:
+                    self.prefill.unprofiled_pending -= 1
+                else:
+                    self.prefill.profile_reserved_us -= self.profile_work_us
             self.prefill_finished = True
             if self.on_change:
                 self.on_change()
@@ -98,7 +103,8 @@ class Lease:
     def release(self):
         if not self.released:
             self.finish_prefill()
-            self.prefill.inflight -= 1
+            if self.prefill is not None:
+                self.prefill.inflight -= 1
             self.decode.inflight -= 1
             self.released = True
             if self.on_release:
@@ -170,7 +176,7 @@ class Pool:
         decision = router.route({"request_id": request_id, "namespace": cfg.model,
                                  "block_tokens": cfg.block_tokens, "prompt_tokens": len(tokens), "at_us": 0,
                                  "prefix": keys})
-        if not decision["worker_id"] or not decodes:
+        if not decodes:
             raise Overloaded("worker request capacity reached")
         estimates = {}
         reasons = {}
@@ -187,7 +193,8 @@ class Pool:
         # Rank every eligible worker in the same model. A cache miss, expired
         # profile or uncovered request never makes an otherwise healthy worker
         # disappear, nor compares one worker's measured cost with another's guess.
-        decision["cost_model"] = "profile" if not reasons else "static"
+        decision["cost_model"] = ("not_applicable" if not decision["candidates"]
+                                  else "profile" if self.cost_model and not reasons else "static")
         decision["cost_fallback"] = reasons
         decision["cost_profile_id"] = self.cost_model.profile_id if self.cost_model else None
         for candidate in decision["candidates"]:
@@ -200,8 +207,8 @@ class Pool:
                                              worker.observed_requests * cfg.queue_us_per_request)
                 candidate["predicted_us"] = candidate["queue_us"] + candidate["prefill_us"]
         decision["candidates"].sort(key=lambda c: (c["predicted_us"], c["worker_id"]))
-        decision["worker_id"] = decision["candidates"][0]["worker_id"]
-        p = next(w for w in self.prefills if w.config.id == decision["worker_id"])
+        decision["worker_id"] = decision["candidates"][0]["worker_id"] if decision["candidates"] else None
+        p = next((w for w in self.prefills if w.config.id == decision["worker_id"]), None)
         if cfg.max_decode_waiting is None:
             d = min(decodes, key=lambda w: (w.load, w.config.id))
         else:
@@ -209,6 +216,38 @@ class Pool:
         decision["decode_plan"] = {"worker_id": d.config.id, "running": d.observed_running,
                                    "waiting": d.observed_waiting, "reserved": d.inflight,
                                    "generation": d.generation}
+        # Compare both paths using the same conservative static cost units.
+        # Decoder cache hits are deliberately uncredited without a KV feed.
+        decision["execution"] = {"mode": "pd"}
+        if cfg.direct_decode_min_savings_ms is not None:
+            pd_us = (max(p.reserved_us, p.observed_requests * cfg.queue_us_per_request)
+                     + decision["candidates"][0]["static_prefill_us"]) if p else None
+            local_work = len(tokens) * cfg.prefill_us_per_token
+            eligible = [w for w in decodes if w.config.supports_local_prefill and w.observed_waiting == 0]
+            if eligible:
+                local = min(eligible, key=lambda w: (max(w.local_reserved_us,
+                            w.observed_requests * cfg.queue_us_per_request), w.load, w.config.id))
+                local_us = (max(local.local_reserved_us, local.observed_requests * cfg.queue_us_per_request)
+                            + local_work)
+                decision["execution"].update(pd_estimate_us=pd_us, local_estimate_us=local_us)
+                if pd_us is None or pd_us > local_us + cfg.direct_decode_min_savings_ms * 1000:
+                    local.inflight += 1
+                    local.local_reserved_us += local_work
+                    decision["execution"]["mode"] = "local"
+                    decision["worker_id"] = None
+                    decision["decode_plan"] = {"worker_id": local.config.id, "running": local.observed_running,
+                                               "waiting": local.observed_waiting, "reserved": local.inflight - 1,
+                                               "generation": local.generation}
+                    def release_local():
+                        del self.leases[request_id]
+                        self.notify()
+                    lease = Lease(None, local, local_work, decision, "", prefix=(),
+                                  on_change=self.notify, on_release=release_local)
+                    self.leases[request_id] = lease
+                    self.notify()
+                    return lease
+        if p is None:
+            raise Overloaded("prefill request capacity reached")
         work = decision["candidates"][0]["static_prefill_us"]
         prediction = estimates[p.config.id]
         profile_work = prediction["prefill_us"] if prediction is not None else None

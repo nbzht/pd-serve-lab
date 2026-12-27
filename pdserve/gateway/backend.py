@@ -129,10 +129,12 @@ class Backend:
         response.raise_for_status()
 
     async def decode(self, lease, body, request_id):
-        payload = dict(body, kv_transfer_params={
-            "do_remote_decode": False, "do_remote_prefill": True, "transfer_id": "xfer-" + request_id,
-            "remote_bootstrap_addr": lease.prefill.config.bootstrap, "remote_engine_id": lease.engine_id,
-        })
+        payload = dict(body)
+        if lease.prefill is not None:
+            payload["kv_transfer_params"] = {
+                "do_remote_decode": False, "do_remote_prefill": True, "transfer_id": "xfer-" + request_id,
+                "remote_bootstrap_addr": lease.prefill.config.bootstrap, "remote_engine_id": lease.engine_id,
+            }
         request = self.client.build_request("POST", lease.decode.config.url + "/v1/completions",
                                             json=payload, headers={"X-Request-Id": request_id})
         response = await self.client.send(request, stream=True)
@@ -188,7 +190,8 @@ class Handoff:
         return response
 
     async def start(self):
-        self.prefill_task = asyncio.create_task(self.run_prefill())
+        if self.lease.prefill is not None:
+            self.prefill_task = asyncio.create_task(self.run_prefill())
         self.decode_task = asyncio.create_task(self.run_decode())
         self.response = await self.wait(self.decode_task)
         self.iterator = self.response.aiter_bytes()
@@ -205,7 +208,8 @@ class Handoff:
         return chunk
 
     async def finish(self):
-        await asyncio.wait_for(asyncio.shield(self.prefill_task), max(0, self.deadline - monotonic()))
+        if self.prefill_task is not None:
+            await asyncio.wait_for(asyncio.shield(self.prefill_task), max(0, self.deadline - monotonic()))
 
     async def close(self):
         for task in (self.next_task, self.decode_task, self.prefill_task):

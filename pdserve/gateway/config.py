@@ -23,6 +23,7 @@ class WorkerConfig(StrictModel):
     max_inflight: PositiveInt = 16
     bootstrap: str | None = None
     kv_replay: str | None = None
+    supports_local_prefill: bool = False
 
     @field_validator("url", "bootstrap")
     @classmethod
@@ -55,6 +56,8 @@ class WorkerTopology(StrictModel):
             raise ValueError("worker IDs and HTTP origins must be unique")
         if any(w.bootstrap is None for w in self.prefills):
             raise ValueError("each prefiller requires a Mooncake bootstrap origin")
+        if any(w.supports_local_prefill for w in self.prefills):
+            raise ValueError("supports_local_prefill is only valid for decoders")
         return self
 
     @classmethod
@@ -90,6 +93,7 @@ class GatewayConfig(WorkerTopology):
     max_pending: int = Field(default=0, ge=0)
     max_queue_wait_ms: int = Field(default=0, ge=0)
     max_decode_waiting: PositiveInt | None = None
+    direct_decode_min_savings_ms: int | None = Field(default=None, ge=0)
     prefix_wait_ms: int = Field(default=0, ge=0)
     prefix_wait_min_tokens: PositiveInt = 256
     max_body_bytes: PositiveInt = 1_048_576
@@ -125,6 +129,8 @@ class GatewayConfig(WorkerTopology):
             raise ValueError("max_pending and max_queue_wait_ms must both be enabled or disabled")
         if self.max_decode_waiting is not None and not self.max_pending:
             raise ValueError("max_decode_waiting requires a bounded pending queue")
+        if self.direct_decode_min_savings_ms is not None and self.vllm_release != "0.27.1":
+            raise ValueError("local decode execution is supported only with vLLM 0.27.1")
         if self.prefix_wait_ms and (self.prefix_wait_ms >= self.max_queue_wait_ms or self.policy != "kv-aware"):
             raise ValueError("prefix_wait_ms requires kv-aware routing and a longer queue wait budget")
         return self

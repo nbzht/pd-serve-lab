@@ -31,6 +31,7 @@ class RequestTrace:
         self.prefill = None
         self.decode = None
         self.prefill_epoch = None
+        self.execution = None
         self.marks = {}
         self.finished = False
 
@@ -62,6 +63,7 @@ class RequestTrace:
                 "model": self.model, "policy": self.policy, "api": self.api,
                 "stream": self.stream, "outcome": outcome,
                 "prefill": self.prefill, "decode": self.decode, "prefill_epoch": self.prefill_epoch,
+                "execution": self.execution,
                 "prompt_tokens": self.prompt_tokens, "completion_tokens": self.completion_tokens,
                 "elapsed_s": self.marks["terminal"], "first_content_s": self.marks.get("first_content"),
                 "offsets_us": {name: round(value * 1_000_000) for name, value in self.marks.items()},

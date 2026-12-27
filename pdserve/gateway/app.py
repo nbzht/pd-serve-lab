@@ -69,6 +69,7 @@ def create_app(config, *, transport=None):
     registry = CollectorRegistry()
     observations = RequestMetrics(registry, LOG)
     routes = Counter("pdserve_routes_total", "Admitted worker pairs", ["prefill", "decode"], registry=registry)
+    local_routes = Counter("pdserve_local_routes_total", "Locally executed requests", ["decode"], registry=registry)
     active = Gauge("pdserve_inflight", "Requests admitted by this gateway", registry=registry)
     pending = Gauge("pdserve_pending", "Tokenized requests waiting without a worker lease", registry=registry)
     handoffs = Gauge("pdserve_handoffs", "Owned P/D handoffs", registry=registry)
@@ -78,6 +79,8 @@ def create_app(config, *, transport=None):
                  ["worker"], registry=registry)
     profile_work = Gauge("pdserve_prefill_profile_reserved_seconds", "Pending work estimated by the cost profile",
                          ["worker"], registry=registry)
+    local_work = Gauge("pdserve_local_reserved_seconds", "Local decode-worker prefill work held until termination",
+                       ["worker"], registry=registry)
     api_key = os.environ[config.api_key_env] if config.api_key_env else None
     backend_key = os.environ[config.backend_api_key_env] if config.backend_api_key_env else None
     admin_key = os.environ[config.admin_api_key_env] if config.admin_api_key_env else None
@@ -117,8 +120,8 @@ def create_app(config, *, transport=None):
     @app.get("/metrics")
     async def metrics():
         pending.set(len(scheduler.pending))
-        handoffs.set(len(pool.leases))
-        for gauge in (health, cache, work, profile_work):
+        handoffs.set(sum(lease.prefill is not None for lease in pool.leases.values()))
+        for gauge in (health, cache, work, profile_work, local_work):
             gauge.clear()
         for worker in pool.prefills + pool.decodes:
             available = worker.available(monotonic(), config.health_ttl_s)
@@ -127,6 +130,8 @@ def create_app(config, *, transport=None):
         for worker in pool.prefills:
             work.labels(worker.config.id).set(worker.reserved_us / 1_000_000)
             profile_work.labels(worker.config.id).set(worker.profile_reserved_us / 1_000_000)
+        for worker in pool.decodes:
+            local_work.labels(worker.config.id).set(worker.local_reserved_us / 1_000_000)
         return Response(generate_latest(registry), media_type="text/plain; version=0.0.4")
 
     def authorized(request):
@@ -157,7 +162,7 @@ def create_app(config, *, transport=None):
                              "observed_running": w.observed_running, "observed_waiting": w.observed_waiting,
                              "reserved_prefill_us": w.reserved_us,
                              "profile_reserved_prefill_us": w.profile_reserved_us,
-                             "unprofiled_pending": w.unprofiled_pending,
+                             "unprofiled_pending": w.unprofiled_pending, "local_reserved_us": w.local_reserved_us,
                              "cached_blocks": len(w.blocks), "epoch": w.epoch, "last_error": w.error}
                             for w in pool.prefills + pool.decodes]}
 
@@ -272,19 +277,23 @@ def create_app(config, *, transport=None):
             trace.mark("prompt_ready")
             lease = await scheduler.acquire(request_id, tokens, deadline, trace)
             trace.mark("routed")
-            trace.prefill = lease.prefill.config.id
+            trace.execution = lease.decision["execution"]["mode"]
+            trace.prefill = lease.prefill.config.id if lease.prefill else None
             trace.decode = lease.decode.config.id
-            trace.prefill_epoch = lease.prefill.epoch
+            trace.prefill_epoch = lease.prefill.epoch if lease.prefill else None
             payload = body.completion_payload(tokens) if chat else body.model_dump(exclude_none=True)
             payload["prompt"] = tokens
             if chat:
                 chat_response = ChatResponse(request_id, config.model,
                                              include_usage=bool(body.stream_options and body.stream_options.include_usage))
             handoff = Handoff(app.state.backend, lease, payload, request_id, deadline, trace)
-            routes.labels(lease.prefill.config.id, lease.decode.config.id).inc()
+            if lease.prefill:
+                routes.labels(lease.prefill.config.id, lease.decode.config.id).inc()
+            else:
+                local_routes.labels(lease.decode.config.id).inc()
             LOG.info(json.dumps({"request_id": request_id, "event": "route",
                                  "decode": lease.decode.config.id, "decision": lease.decision,
-                                 "prefill_generation": lease.prefill.generation,
+                                 "prefill_generation": lease.prefill.generation if lease.prefill else None,
                                  "decode_generation": lease.decode.generation}))
             first = await handoff.start()
             if not body.stream:
@@ -388,11 +397,14 @@ def create_app(config, *, transport=None):
             nonlocal outcome
             outcome = reason
 
+        route_headers = {"X-Request-Id": request_id, "X-PD-Decode": lease.decode.config.id,
+                         "X-PD-Decode-Generation": lease.decode.generation,
+                         "X-PD-Execution": lease.decision["execution"]["mode"]}
+        if lease.prefill:
+            route_headers.update({"X-PD-Prefill": lease.prefill.config.id,
+                                  "X-PD-Prefill-Generation": lease.prefill.generation})
         return OwnedResponse(stream(), close, deadline, completed, failed,
                              media_type="text/event-stream" if streaming else "application/json",
-                             headers={"X-Request-Id": request_id, "X-PD-Prefill": lease.prefill.config.id,
-                                      "X-PD-Decode": lease.decode.config.id,
-                                      "X-PD-Prefill-Generation": lease.prefill.generation,
-                                      "X-PD-Decode-Generation": lease.decode.generation})
+                             headers=route_headers)
 
     return app

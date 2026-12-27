@@ -56,7 +56,7 @@ class Scheduler:
 
     def owner_valid(self, owner):
         worker = owner.prefill
-        return (not owner.released and owner.epoch == worker.epoch and owner.engine_id == worker.engine_id
+        return (worker is not None and not owner.released and owner.epoch == worker.epoch and owner.engine_id == worker.engine_id
                 and worker.available(monotonic(), self.config.health_ttl_s))
 
     def held(self, item, now):
@@ -139,7 +139,9 @@ class Scheduler:
 
     def snapshot(self):
         now = monotonic()
-        return {"accepted": self.pool.active, "handoffs": len(self.pool.leases),
+        return {"accepted": self.pool.active,
+                "handoffs": sum(lease.prefill is not None for lease in self.pool.leases.values()),
+                "local_executions": sum(lease.prefill is None for lease in self.pool.leases.values()),
                 "pending": len(self.pending), "max_inflight": self.config.max_inflight,
                 "max_pending": self.config.max_pending,
                 "prefix_waiting": sum(item.prefix_result == "waiting" and now < item.prefix_deadline

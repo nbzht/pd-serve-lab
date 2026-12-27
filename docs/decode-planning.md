@@ -10,7 +10,27 @@ The same fields can be passed to the local launcher through `PDSERVE_MAX_PENDING
 
 The gateway reads vLLM's running and waiting gauges at each health poll. The existing worker capacity limit still applies. The route decision includes the decoder generation, observed counts and local reservations. The admin worker inventory exposes both counts.
 
-The waiting gauge includes backend scheduling constraints and can lag current work by a poll interval. Running requests can be continuously batched. The threshold is an admission policy and requires tuning for each workload. The execution path uses the existing Mooncake handoff. Local prefill on a decode worker requires a separately qualified backend configuration and cache identity.
+The waiting gauge includes backend scheduling constraints and can lag current work by a poll interval. Running requests can be continuously batched. The threshold is an admission policy and requires tuning for each workload.
+
+## Optional local execution
+
+For a decoder that can also run ordinary vLLM requests, set `supports_local_prefill` on that decoder and enable the gateway's `direct_decode_min_savings_ms`. For example, merge these fields into the gateway configuration and decoder entry respectively.
+
+```json
+{"direct_decode_min_savings_ms": 10}
+```
+
+```json
+{"id": "d0", "url": "http://decoder:8000", "supports_local_prefill": true}
+```
+
+The flag is an operator assertion. Qualify the decoder with the same model, tokenizer, attention layout and sampling configuration as the prefill workers. Verify that a normal completion without `kv_transfer_params` succeeds on the decoder and that the Mooncake consumer still accepts transferred requests. The gateway supports this option with vLLM 0.27.1 only. The normal worker health checks do not establish connector capability.
+
+The planner compares the selected prefill worker's estimated queue plus static prefill cost with a decoder's estimated queue plus a cold local prefill cost. It chooses local execution only when the estimated saving exceeds the configured margin, or when every prefill worker is at its capacity limit. A healthy prefill pool is still required. Local execution requires zero observed decoder waiters. Decoder capacity and the optional waiting threshold apply to both paths. The local estimate gives no credit for decoder cache hits and does not model transfer time. These are estimates, with no measured performance advantage established.
+
+Local requests go only to the decoder, with the same token IDs and response adaptation used for PD requests. Their estimated prefill work remains reserved until the request terminates. There is no automatic replay or PD fallback after dispatch, including on backend failure. The response exposes `X-PD-Execution: local` or `pd`. Prefill headers are present only for PD requests. Route logs include the estimates and selected mode. The `pdserve_local_routes_total` counter and `pdserve_local_reserved_seconds` gauge expose local execution.
+
+The [vLLM 0.27.1 Mooncake connector](https://github.com/vllm-project/vllm/blob/v0.27.1/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py) returns no remote match when transfer parameters are absent. Real-model qualification of the local path remains open.
 
 The [vLLM metrics reference](https://docs.vllm.ai/en/stable/usage/metrics/) defines the gauges. The [Dynamo routing guide](https://docs.nvidia.com/dynamo/v1.4.0/knowledge-base/modular-components/router/routing-concepts) describes projected decode load. Reviewed 2026-12-20.
 

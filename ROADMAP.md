@@ -11,7 +11,7 @@ The [architecture and delivery plan](docs/architecture.md) adds a product track 
 1. **Application entry — implemented:** text Chat Completions, one native rendering step, common P/D token IDs, JSON/SSE response adaptation, an interactive client and a persistent local 1P1D/2P1D launcher.
 2. **Bounded pending requests and prefix waiting — implemented:** explicit queue capacity and wait deadline; cancel before dispatch; reevaluate placement when capacity/cache state changes; allow warm-prefix waiters only after authoritative residency confirms reuse. See [configuration and semantics](docs/scheduling.md).
 3. **Worker lifecycle — implemented.** Apply desired membership to add, replace or remove workers online. Compatibility probes precede cutover. Tokenization calls and P/D leases pin their own generation during drain. [Rollout guide](docs/worker-lifecycle.md)
-4. **Next — execution planning.** Incorporate decode congestion and qualify selective PD/direct-decode paths before exposing policy choices.
+4. **Execution planning — implemented, qualification open.** Decode waiting thresholds and opt-in local execution use bounded capacity and explicit worker capability. [Decode planning](docs/decode-planning.md) describes the static comparison and remaining real-model qualification.
 5. **KV restoration:** integrate an existing store/connector for host/remote restore-versus-recompute, with explicit completion/failure semantics.
 
 These are ordered development slices, not a list of implemented features. The next product slice proceeds while real-model measurements qualify routing assumptions. Keep the detailed experimental gates below for performance claims.
